@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { bookingApi, paymentApi, waitlistApi, reviewApi, apiErrorMessage } from '../services/api'
+import { startBookingPayment } from '../utils/razorpay'
+import { useAuth } from '../context/AuthContext.jsx'
 import { toList } from './Home.jsx'
 
-const PRICE_PER_GUEST = 199
-const PAYMENT_METHODS = ['UPI', 'Card', 'Cash']
+// Per-guest rate used ONLY as a display fallback for bookings that carry
+// no totalAmount yet (older bookings). The chargeable amount is always the
+// booking's totalAmount from the backend.
+const FALLBACK_PRICE_PER_GUEST = 199
 
 function formatDate(value) {
   if (!value) return '—'
@@ -20,11 +24,50 @@ function paymentBookingId(p) {
   return p.bookingId?._id || p.bookingId?.id || p.bookingId || p.booking?._id || p.booking?.id
 }
 
-function isPaidStatus(status) {
-  return ['paid', 'completed', 'success', 'successful'].includes(String(status || '').toLowerCase())
+function formatDateTime(value) {
+  if (!value) return '—'
+  const d = new Date(value)
+  return Number.isNaN(d.getTime())
+    ? String(value)
+    : d.toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
+
+// Payment status comes from the booking itself when the backend provides
+// it; the /payments/my record is the fallback for older bookings.
+function bookingPaymentStatus(b, payment) {
+  const raw = b.paymentStatus || payment?.status || ''
+  return String(raw).toLowerCase()
+}
+
+function paymentStatusLabel(status, bookingStatus) {
+  switch (status) {
+    case 'paid':
+      return 'Paid'
+    case 'failed':
+      return 'Failed'
+    case 'refunded':
+      return 'Refunded'
+    case 'unpaid':
+      return bookingStatus === 'pending_payment' ? 'Payment pending' : 'Unpaid'
+    default:
+      return bookingStatus === 'pending_payment' ? 'Payment pending' : 'Unpaid'
+  }
+}
+
+function paymentBadgeClass(status) {
+  switch (status) {
+    case 'paid':
+      return 'badge-confirmed'
+    case 'failed':
+    case 'refunded':
+      return 'badge-cancelled'
+    default:
+      return 'badge-pending'
+  }
 }
 
 export default function MyBookings() {
+  const { user } = useAuth()
   const [bookings, setBookings] = useState([])
   const [payments, setPayments] = useState({})
   const [waitlist, setWaitlist] = useState([])
@@ -35,7 +78,10 @@ export default function MyBookings() {
   const [cancelling, setCancelling] = useState(null)
   const [cancellingWait, setCancellingWait] = useState(null)
   const [paying, setPaying] = useState(null)
-  const [payMethod, setPayMethod] = useState({})
+  const [payStep, setPayStep] = useState('')
+  // Inline result card for the last payment attempt: { kind, message }.
+  // kind 'success' is only ever set after /api/payments/verify succeeds.
+  const [payResult, setPayResult] = useState(null)
 
   const loadPayments = async (bookingList) => {
     // One call for all of the user's payments; match each payment to its
@@ -106,7 +152,10 @@ export default function MyBookings() {
   }, [])
 
   const onCancel = async (id) => {
-    const wasPaid = isPaidStatus(payments[String(id)]?.status)
+    const wasPaid = bookingPaymentStatus(
+      bookings.find((b) => String(b._id || b.id) === String(id)) || {},
+      payments[String(id)],
+    ) === 'paid'
     setCancelling(id)
     setNotice('')
     setError('')
@@ -114,7 +163,7 @@ export default function MyBookings() {
       await bookingApi.cancel(id)
       setNotice(
         wasPaid
-          ? 'Booking cancelled. Refund initiated (mock).'
+          ? 'Booking cancelled. Refund initiated.'
           : 'Booking cancelled.',
       )
       await load()
@@ -140,22 +189,52 @@ export default function MyBookings() {
     }
   }
 
+  // Real Razorpay payment: create-order -> Checkout -> verify -> refresh.
+  // The booking is shown as confirmed only after verify succeeds and the
+  // refreshed list comes back from the server.
   const onPay = async (booking) => {
     const id = booking._id || booking.id
-    const amount = Number(booking.guests || 1) * PRICE_PER_GUEST
-    const method = payMethod[String(id)] || 'UPI'
     setPaying(id)
+    setPayStep('Creating your payment order…')
+    setPayResult(null)
     setNotice('')
     setError('')
-    try {
-      await paymentApi.create({ bookingId: id, amount, method })
-      setNotice(`Mock payment of ₹${amount} via ${method} successful. No real money was charged.`)
-      await load()
-    } catch (err) {
-      setError(apiErrorMessage(err))
-    } finally {
-      setPaying(null)
-    }
+    await startBookingPayment({
+      bookingId: id,
+      user,
+      onOrderCreated: () => setPayStep('Opening secure checkout…'),
+      onVerified: async () => {
+        setPayStep('')
+        setPaying(null)
+        setPayResult({
+          kind: 'success',
+          message: 'Payment verified — your table is confirmed.',
+        })
+        await load()
+      },
+      onCancelled: () => {
+        setPayStep('')
+        setPaying(null)
+        setPayResult({
+          kind: 'cancelled',
+          message: 'Payment cancelled — your booking is still reserved until expiry; you can pay from My Bookings.',
+        })
+      },
+      onFailed: async (err) => {
+        setPayStep('')
+        setPaying(null)
+        setPayResult({
+          kind: 'failed',
+          message: `Payment failed — your booking is still reserved until expiry; you can try again from My Bookings.${err ? ` (${apiErrorMessage(err)})` : ''}`,
+        })
+        await load()
+      },
+      onError: (err) => {
+        setPayStep('')
+        setPaying(null)
+        setError(apiErrorMessage(err))
+      },
+    })
   }
 
   return (
@@ -168,6 +247,19 @@ export default function MyBookings() {
       {loading && <p className="muted">Loading bookings…</p>}
       {error && <div className="alert alert-error">{error}</div>}
       {notice && <div className="alert alert-success">{notice}</div>}
+      {payResult && (
+        <div className={`alert ${payResult.kind === 'success' ? 'alert-success' : 'alert-error'}`} role="status">
+          {payResult.message}
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            style={{ marginLeft: 12 }}
+            onClick={() => setPayResult(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {!loading && !error && bookings.length === 0 && (
         <div className="card empty">
           <p>You have no bookings yet.</p>
@@ -179,9 +271,22 @@ export default function MyBookings() {
           const id = b._id || b.id
           const canCancel = b.status !== 'cancelled' && b.status !== 'completed'
           const payment = payments[String(id)]
-          const paid = isPaidStatus(payment?.status)
-          const payable = Number(b.guests || 1) * PRICE_PER_GUEST
-          const canPay = b.status === 'confirmed' && !paid
+          const payStatus = bookingPaymentStatus(b, payment)
+          const paid = payStatus === 'paid'
+          // The chargeable amount is the booking's totalAmount (rupees).
+          // Older bookings without one fall back to the per-guest rate.
+          const totalAmount = b.totalAmount != null
+            ? Number(b.totalAmount)
+            : Number(b.guests || 1) * FALLBACK_PRICE_PER_GUEST
+          const perGuest = Math.round((totalAmount / Number(b.guests || 1)) * 100) / 100
+          // Payable while the booking awaits payment. Bookings created
+          // before the payment flow existed may be 'confirmed' yet unpaid;
+          // those stay payable too, so they are never stuck.
+          const canPay =
+            !paid &&
+            (b.status === 'pending_payment' ||
+              (b.status === 'confirmed' && (payStatus === 'unpaid' || payStatus === 'failed' || !payStatus)))
+          const isPayingThis = paying === id
           return (
             <article key={id} className="card list-item">
               <div>
@@ -192,39 +297,28 @@ export default function MyBookings() {
                 </p>
                 {b.specialRequests && <p style={{ margin: '4px 0 0' }}>Note: {b.specialRequests}</p>}
                 <p style={{ margin: '8px 0 0' }}>
-                  <strong>Payable: ₹{payable}</strong>{' '}
-                  <span className="muted">(₹{PRICE_PER_GUEST} × {b.guests || 1} guests — mock/demo payment, no real money)</span>
+                  <strong>Total: ₹{totalAmount}</strong>{' '}
+                  <span className="muted">({b.guests || 1} {b.guests === 1 ? 'guest' : 'guests'} × ₹{perGuest} · {b.currency || 'INR'})</span>
                 </p>
                 <p style={{ margin: '4px 0 0' }}>
                   Payment:{' '}
-                  {payment ? (
-                    <span className={`badge ${paid ? 'badge-confirmed' : 'badge-pending'}`}>
-                      {payment.status || 'pending'}
-                      {payment.method ? ` · ${payment.method}` : ''}
-                    </span>
-                  ) : (
-                    <span className="badge">Not paid</span>
+                  <span className={`badge ${paymentBadgeClass(payStatus)}`}>
+                    {paymentStatusLabel(payStatus, b.status)}
+                    {payment?.method ? ` · ${payment.method}` : ''}
+                  </span>
+                  {b.status === 'pending_payment' && b.paymentExpiresAt && (
+                    <span className="muted"> · Pay before {formatDateTime(b.paymentExpiresAt)}</span>
                   )}
                 </p>
                 {canPay && (
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10, alignItems: 'center' }}>
-                    <select
-                      aria-label="Payment method"
-                      style={{ width: 'auto' }}
-                      value={payMethod[String(id)] || 'UPI'}
-                      onChange={(e) => setPayMethod((prev) => ({ ...prev, [String(id)]: e.target.value }))}
-                    >
-                      {PAYMENT_METHODS.map((m) => (
-                        <option key={m} value={m}>{m}</option>
-                      ))}
-                    </select>
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      disabled={paying === id}
+                      disabled={isPayingThis}
                       onClick={() => onPay(b)}
                     >
-                      {paying === id ? 'Paying…' : `Pay Now ₹${payable} (mock)`}
+                      {isPayingThis ? (payStep || 'Paying…') : `Pay Now ₹${totalAmount}`}
                     </button>
                   </div>
                 )}

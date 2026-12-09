@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { restaurantApi, bookingApi, menuApi, reviewApi, waitlistApi, apiErrorMessage } from '../services/api'
+import { startBookingPayment } from '../utils/razorpay'
 import { TIME_SLOTS, toList, formatSlot } from './Home.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 
@@ -23,6 +24,12 @@ export default function RestaurantDetail() {
   const [booking, setBooking] = useState(false)
   const [bookError, setBookError] = useState('')
   const [bookSuccess, setBookSuccess] = useState('')
+  // Booking created but awaiting payment (status 'pending_payment').
+  // "Confirmed" is only ever shown after /api/payments/verify succeeds.
+  const [pendingBooking, setPendingBooking] = useState(null)
+  const [paying, setPaying] = useState(false)
+  const [payStep, setPayStep] = useState('')
+  const [payResult, setPayResult] = useState(null)
 
   const [menu, setMenu] = useState([])
   const [reviews, setReviews] = useState([])
@@ -97,6 +104,8 @@ export default function RestaurantDetail() {
     e.preventDefault()
     setBookError('')
     setBookSuccess('')
+    setPayResult(null)
+    setPendingBooking(null)
     if (!tableId) {
       setBookError('Please choose a table first.')
       return
@@ -107,7 +116,7 @@ export default function RestaurantDetail() {
     }
     setBooking(true)
     try {
-      await bookingApi.create({
+      const { data } = await bookingApi.create({
         restaurantId: id,
         tableId,
         date,
@@ -115,13 +124,65 @@ export default function RestaurantDetail() {
         guests: Number(guests),
         specialRequests,
       })
-      setBookSuccess('Table booked successfully! You can view it under My Bookings.')
+      const created = data?.booking || data
       setSpecialRequests('')
+      if (created?.status === 'pending_payment') {
+        // Reserved, NOT confirmed — payment is still required.
+        setPendingBooking(created)
+      } else if (created?.status === 'confirmed') {
+        setBookSuccess('Table booked successfully! You can view it under My Bookings.')
+      } else {
+        setPendingBooking(created)
+      }
     } catch (err) {
       setBookError(apiErrorMessage(err))
     } finally {
       setBooking(false)
     }
+  }
+
+  // Pay for the just-created booking: create-order -> Checkout -> verify.
+  // Only a successful verify shows the booking as confirmed.
+  const onPayPending = async () => {
+    const bookingId = pendingBooking?._id || pendingBooking?.id
+    if (!bookingId) return
+    setPaying(true)
+    setPayStep('Creating your payment order…')
+    setPayResult(null)
+    setBookError('')
+    await startBookingPayment({
+      bookingId,
+      user,
+      onOrderCreated: () => setPayStep('Opening secure checkout…'),
+      onVerified: () => {
+        setPayStep('')
+        setPaying(false)
+        setPendingBooking(null)
+        setPayResult({ kind: 'success', message: 'Payment verified — your table is confirmed.' })
+        setBookSuccess('Table booked successfully! You can view it under My Bookings.')
+      },
+      onCancelled: () => {
+        setPayStep('')
+        setPaying(false)
+        setPayResult({
+          kind: 'cancelled',
+          message: 'Payment cancelled — your booking is still reserved until expiry; you can pay from My Bookings.',
+        })
+      },
+      onFailed: (err) => {
+        setPayStep('')
+        setPaying(false)
+        setPayResult({
+          kind: 'failed',
+          message: `Payment failed — your booking is still reserved until expiry; you can try again from My Bookings.${err ? ` (${apiErrorMessage(err)})` : ''}`,
+        })
+      },
+      onError: (err) => {
+        setPayStep('')
+        setPaying(false)
+        setBookError(apiErrorMessage(err))
+      },
+    })
   }
 
   const onReview = async (e) => {
@@ -465,6 +526,41 @@ export default function RestaurantDetail() {
                     {bookSuccess} <Link to="/my-bookings">View my bookings →</Link>
                   </div>
                 )}
+                {payResult && (
+                  <div className={`alert ${payResult.kind === 'success' ? 'alert-success' : 'alert-error'}`} role="status">
+                    {payResult.message}
+                  </div>
+                )}
+                {pendingBooking && (
+                  <div className="card" style={{ margin: '12px 0' }}>
+                    <p style={{ margin: '0 0 4px' }}>
+                      <strong>Table reserved — payment pending.</strong>
+                    </p>
+                    <p className="muted" style={{ margin: '0 0 12px' }}>
+                      {pendingBooking.totalAmount != null
+                        ? `Total ₹${Number(pendingBooking.totalAmount)} (${pendingBooking.currency || 'INR'}) · `
+                        : ''}
+                      Complete payment to confirm your table
+                      {pendingBooking.paymentExpiresAt
+                        ? ` (reserved until ${new Date(pendingBooking.paymentExpiresAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })})`
+                        : ''}
+                      .
+                    </p>
+                    <button
+                      className="btn btn-primary btn-block"
+                      type="button"
+                      disabled={paying}
+                      onClick={onPayPending}
+                    >
+                      {paying
+                        ? payStep || 'Paying…'
+                        : `Pay Now${pendingBooking.totalAmount != null ? ` ₹${Number(pendingBooking.totalAmount)}` : ''}`}
+                    </button>
+                    <p style={{ margin: '8px 0 0' }}>
+                      <Link to="/my-bookings">Pay later from My Bookings →</Link>
+                    </p>
+                  </div>
+                )}
                 <button className="btn btn-primary btn-block" type="submit" disabled={booking || tables.length === 0}>
                   {booking ? 'Reserving…' : 'Reserve'}
                 </button>
@@ -523,7 +619,7 @@ export default function RestaurantDetail() {
               </form>
             )}
             <p className="muted" style={{ margin: '12px 0 0', fontSize: '0.9rem' }}>
-              Table booking is ₹{PRICE_PER_GUEST} per guest (payable at payment, mock/demo only).
+              Table booking is ₹{PRICE_PER_GUEST} per guest — pay securely online to confirm your table.
             </p>
           </aside>
         </div>

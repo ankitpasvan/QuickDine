@@ -37,7 +37,10 @@ Server runs on **http://localhost:5000** (or `PORT` from `.env`).
 | `CLOUDINARY_API_KEY` | — (empty = local fallback) | Cloudinary API key |
 | `CLOUDINARY_API_SECRET` | — (empty = local fallback) | Cloudinary API secret |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | — (empty = email skipped) | SMTP for notification emails (nodemailer). Empty = in-app notifications only, email logged and skipped |
-| `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` | — (empty = mock mode) | Real Razorpay keys (not provided yet). Empty = payments are MOCK (`MOCK_` transaction ids, marked paid immediately, no real money) |
+| `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` | — (empty = payments unavailable) | Razorpay Test Mode keys from the Dashboard (see `RAZORPAY_SETUP.md`). Empty = create-order / verify / refund return 503; there is no mock payment path |
+| `RAZORPAY_WEBHOOK_SECRET` | — (empty = webhooks unavailable) | Webhook Secret from Dashboard → Settings → Webhooks (see `RAZORPAY_SETUP.md`). Empty = webhook returns 503 |
+| `BOOKING_FEE_PER_GUEST` | `199` | Booking fee in rupees per guest; totalAmount = guests × fee (server-side only) |
+| `BOOKING_PAYMENT_TIMEOUT_MINUTES` | `15` | Minutes a `pending_payment` booking stays payable before the sweeper cancels it |
 
 Never commit `.env` — only `.env.example` (placeholders) is in the repo.
 Cloudinary keys are empty placeholders until the user provides real ones.
@@ -106,7 +109,7 @@ All routes are under `/api`. Protected routes need `Authorization: Bearer <token
 
 Booking body: `{ restaurantId, tableId, date, timeSlot, startTime?, endTime?, guests, specialRequests? }`
 
-Cancelling a booking (either cancel endpoint) also refunds any paid (mock) payment for it and promotes the earliest waiting waitlist entry for the same restaurant/date/time slot, notifying that user. Creating/cancelling a booking creates an in-app notification for the customer (email copy only when SMTP is configured).
+Cancelling a booking (either cancel endpoint) also initiates a full Razorpay refund of any captured payment for it (when Razorpay is configured; the webhook later confirms the refund) and promotes the earliest waiting waitlist entry for the same restaurant/date/time slot, notifying that user. Creating/cancelling a booking creates an in-app notification for the customer (email copy only when SMTP is configured).
 
 ### Reviews & Ratings — `/api/restaurants/:id/reviews` + `/api/reviews`
 
@@ -128,17 +131,20 @@ After every create/delete, the restaurant's `rating` is recomputed as the averag
 | PUT | `/api/menu/:id` | Owner of it | Update an item |
 | DELETE | `/api/menu/:id` | Owner of it | Delete an item |
 
-### Payments (MOCK ONLY) — `/api/payments`
+### Payments (Razorpay) — `/api/payments`
 
-No real money, no real gateway. `POST /api/payments/create` generates a `MOCK_<timestamp>_<random>` transaction id and marks the payment `paid` immediately. Real Razorpay keys have NOT been provided — `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` are empty placeholders in `.env.example`; until real keys are provided and this controller is rewired to the Razorpay SDK, every payment stays a mock.
+Real gateway, Test Mode-ready — no mock payments. A booking starts as `pending_payment` (totalAmount = guests × `BOOKING_FEE_PER_GUEST`, default ₹199/guest) and becomes `confirmed` only after Razorpay reports a captured payment (checkout verify or the `payment.captured` webhook). Without `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET`, create-order / verify / refund return 503. Full setup, webhook creation and the Test Mode checklist: `RAZORPAY_SETUP.md`.
 
 | Method | Endpoint | Auth | Description |
 | --- | --- | --- | --- |
-| POST | `/api/payments/create` | Yes | Pay for own booking `{ bookingId, amount > 0, method: UPI \| Card \| Cash }`; notifies the payer |
+| POST | `/api/payments/create-order` | Yes | Create a Razorpay order for own `pending_payment` booking `{ bookingId }` only; returns `{ orderId, amount (paise), currency, keyId }` |
+| POST | `/api/payments/verify` | Yes | Verify a Checkout payment `{ razorpay_order_id, razorpay_payment_id, razorpay_signature, bookingId }`; signature-checked server-side, payment must be `captured` on Razorpay; idempotent |
+| POST | `/api/payments/webhook` | — (signature) | Razorpay webhook (`X-Razorpay-Signature` over the raw body); handles `payment.captured`, `payment.failed`, `refund.processed`, `refund.failed`; unknown events ignored with 200 |
+| POST | `/api/payments/:id/refund` | Admin | Refund a captured payment `{ amount? }` (rupees, omitted = full); refund settles via webhook |
 | GET | `/api/payments/my` | Yes | Signed-in user's payments |
 | GET | `/api/payments/booking/:bookingId` | Booking owner, restaurant owner, or admin | Payments for one booking |
 
-Cancelling a booking marks its paid payments `refunded`.
+Cancelling a confirmed booking initiates a full Razorpay refund of its captured payment; the webhook later settles the refund status.
 
 ### Waitlist — `/api/waitlist`
 
@@ -239,17 +245,17 @@ backend/
 │   ├── Booking.js       # date + timeSlot, status confirmed/cancelled/completed
 │   ├── Review.js        # rating 1-5, optional booking ref (one review per booking)
 │   ├── MenuItem.js      # name, price >= 0, category, isVeg, available
-│   ├── Payment.js       # MOCK payments: method UPI/Card/Cash, status pending/paid/failed/refunded
+│   ├── Payment.js       # Razorpay payments: method optional (UPI/Card/Cash legacy + upi/card/netbanking/wallet/emi/paylater), status created/captured/failed/refunded/cancelled/refund_initiated
 │   ├── Waitlist.js      # status waiting/promoted/cancelled
 │   └── Notification.js  # type booking_created/cancelled, waitlist_promoted, payment, review
 ├── controllers/
 │   ├── authController.js       # register / login / me / session (JWT_EXPIRES_IN, default 2h)
 │   ├── restaurantController.js # restaurants + tables, Redis caching
-│   ├── bookingController.js    # bookings, double-booking check (live MongoDB); cancel refunds paid mock payments + promotes waitlist
+│   ├── bookingController.js    # bookings, double-booking check (live MongoDB); cancel initiates a Razorpay refund of captured payments + promotes waitlist
 │   ├── adminController.js      # pending approvals, users, bookings, stats
 │   ├── reviewController.js     # reviews + restaurant rating recompute
 │   ├── menuController.js       # menu CRUD (owner/admin only for writes)
-│   ├── paymentController.js    # MOCK payments (no real money / gateway)
+│   ├── paymentController.js    # Razorpay payments (create-order / verify / webhook / refund)
 │   ├── waitlistController.js   # waitlist join / list / cancel
 │   └── notificationController.js # notifications: list, mark read, mark all read
 ├── middleware/

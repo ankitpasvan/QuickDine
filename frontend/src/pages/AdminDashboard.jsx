@@ -323,7 +323,7 @@ export default function AdminDashboard() {
       </section>
       <section className="dashboard-section">
         <h2>Payments ({payments.length})</h2>
-        <p className="muted">Read-only. Mock/demo payments only — no real money.</p>
+        <p className="muted">Read-only. Payments via Razorpay — Test Mode until live keys are added.</p>
         {payments.length === 0 && !loading && (
           <div className="card empty"><p>No payments yet.</p></div>
         )}

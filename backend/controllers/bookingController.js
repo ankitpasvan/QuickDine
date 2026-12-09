@@ -6,15 +6,82 @@ const Table = require('../models/Table');
 const Payment = require('../models/Payment');
 const Waitlist = require('../models/Waitlist');
 const { createNotification } = require('../utils/notify');
+const { getRazorpayClient } = require('../config/razorpay');
 
-// Side effects of a booking becoming cancelled (shared by cancelBooking and
-// updateBookingStatus so a cancellation never skips them):
-//  1. Any paid (mock) payment for the booking is marked refunded.
+// ---------------------------------------------------------------------------
+// PRICING — server-side only, NEVER trust an amount sent by the frontend.
+// Payable amount = guests x BOOKING_FEE_PER_GUEST (rupees, INR).
+//   Default fee: Rs 199 per guest. Change it with ONE env var:
+//   BOOKING_FEE_PER_GUEST=<rupees> (must be >= 1; anything lower or
+//   non-numeric falls back to 199). The fee is baked into the booking as
+//   totalAmount at creation; the Razorpay order amount is totalAmount x 100
+//   (paise). A booking stays payable for BOOKING_PAYMENT_TIMEOUT_MINUTES
+//   (default 15) minutes, then expires and is cancelled by the sweeper.
+// ---------------------------------------------------------------------------
+const DEFAULT_BOOKING_FEE_PER_GUEST = 199;
+const DEFAULT_PAYMENT_TIMEOUT_MINUTES = 15;
+
+const getBookingFeePerGuest = () => {
+  const raw = Number(process.env.BOOKING_FEE_PER_GUEST);
+  if (!process.env.BOOKING_FEE_PER_GUEST || Number.isNaN(raw) || raw < 1) {
+    return DEFAULT_BOOKING_FEE_PER_GUEST;
+  }
+  return raw;
+};
+
+const getPaymentTimeoutMinutes = () => {
+  const raw = Number(process.env.BOOKING_PAYMENT_TIMEOUT_MINUTES);
+  if (!process.env.BOOKING_PAYMENT_TIMEOUT_MINUTES || Number.isNaN(raw) || raw <= 0) {
+    return DEFAULT_PAYMENT_TIMEOUT_MINUTES;
+  }
+  return raw;
+};
+
+// Side effects of a booking becoming cancelled (shared by cancelBooking,
+// updateBookingStatus and sweepExpiredPendingBookings so a cancellation
+// never skips them):
+//  1. Money: if Razorpay is configured and the booking has a captured
+//     payment, a full refund is initiated through Razorpay and the Payment
+//     is marked refundStatus 'initiated' (the webhook later confirms it as
+//     refunded — it is NEVER marked refunded synchronously). If Razorpay
+//     is NOT configured, any paid payment record is marked 'cancelled',
+//     NOT refunded, because no real refund was issued.
 //  2. The earliest still-waiting waitlist entry for the same restaurant /
 //     date / time slot is promoted and that user is notified.
-// Call only on a real confirmed -> cancelled transition.
+// Call only on a real confirmed/pending_payment -> cancelled transition.
 const handleCancellation = async (booking) => {
-  await Payment.updateMany({ booking: booking._id, status: 'paid' }, { status: 'refunded' });
+  const razorpay = getRazorpayClient();
+  const capturedPayments = await Payment.find({ booking: booking._id, status: 'captured' });
+  if (razorpay && capturedPayments.length > 0) {
+    // Confirmed + paid booking, live gateway: refund the full amount.
+    // Payment.amount is in RUPEES; Razorpay takes paise.
+    for (const payment of capturedPayments) {
+      try {
+        const refund = await razorpay.payments.refund(payment.razorpayPaymentId, {
+          amount: Math.round(payment.amount * 100),
+        });
+        payment.refundId = refund && refund.id ? refund.id : '';
+        payment.refundStatus = 'initiated';
+        payment.refundAmount = payment.amount;
+        payment.status = 'refund_initiated';
+        await payment.save();
+      } catch (err) {
+        // The cancellation itself still goes through; the refund is left
+        // marked 'failed' on the Payment so it can be retried / investigated.
+        console.error(`Razorpay refund failed for payment ${payment._id}:`, err.message);
+        payment.refundStatus = 'failed';
+        await payment.save();
+      }
+    }
+  } else {
+    // No live gateway (or no captured payment): close out any paid
+    // payment records as 'cancelled' — never 'refunded', since no real
+    // refund was issued.
+    await Payment.updateMany(
+      { booking: booking._id, status: { $in: ['paid', 'captured'] } },
+      { status: 'cancelled' }
+    );
+  }
 
   const next = await Waitlist.findOne({
     restaurant: booking.restaurant,
@@ -80,13 +147,19 @@ const createBooking = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid date' });
     }
 
-    // Double-booking check: same table + same date + same time slot, still confirmed.
+    // Double-booking check: same table + same date + same time slot.
+    // Confirmed bookings always block. A pending_payment booking blocks
+    // only while it is still within its payment window (lazy expiry);
+    // an expired pending_payment booking does not block.
     // Always reads MongoDB live — never cached.
     const clash = await Booking.findOne({
       table: tableId,
       date: bookingDate,
       timeSlot,
-      status: 'confirmed',
+      $or: [
+        { status: 'confirmed' },
+        { status: 'pending_payment', paymentExpiresAt: { $gt: new Date() } },
+      ],
     });
     if (clash) {
       return res
@@ -94,6 +167,12 @@ const createBooking = async (req, res) => {
         .json({ success: false, message: 'This table is already booked for that date and time slot' });
     }
 
+    // Pricing is computed server-side from the guest count (see PRICING
+    // block above): totalAmount = guests x fee, currency INR. The booking
+    // starts as pending_payment and must be paid within the timeout or it
+    // expires and is cancelled by the sweeper.
+    const feePerGuest = getBookingFeePerGuest();
+    const paymentTimeoutMinutes = getPaymentTimeoutMinutes();
     const booking = await Booking.create({
       user: req.user._id,
       restaurant: restaurantId,
@@ -104,13 +183,18 @@ const createBooking = async (req, res) => {
       endTime,
       guests,
       specialRequests,
+      status: 'pending_payment',
+      totalAmount: Number(guests) * feePerGuest,
+      currency: 'INR',
+      paymentStatus: 'unpaid',
+      paymentExpiresAt: new Date(Date.now() + paymentTimeoutMinutes * 60 * 1000),
     });
 
-    // Notify the customer that the booking was created.
+    // Notify the customer that the table is reserved pending payment.
     await createNotification(
       req.user._id,
       'booking_created',
-      `Your table at ${restaurant.name} is booked for ${bookingDate.toISOString().slice(0, 10)} (${timeSlot}) for ${guests} guest(s).`,
+      `Your table at ${restaurant.name} is reserved for ${bookingDate.toISOString().slice(0, 10)} (${timeSlot}) for ${guests} guest(s). Complete payment of ₹${booking.totalAmount} within ${paymentTimeoutMinutes} minutes to confirm it.`,
       booking._id
     );
 
@@ -177,8 +261,10 @@ const cancelBooking = async (req, res) => {
     }
     booking.status = 'cancelled';
     await booking.save();
-    // Paid mock payments are refunded; the earliest waitlisted user for this
-    // restaurant/date/time slot is promoted and notified.
+    // A captured payment is refunded via Razorpay (or the payment record
+    // is closed out when no gateway is configured); the earliest
+    // waitlisted user for this restaurant/date/time slot is promoted
+    // and notified.
     await handleCancellation(booking);
     await createNotification(
       booking.user,
@@ -212,11 +298,23 @@ const updateBookingStatus = async (req, res) => {
     if (req.user.role !== 'admin' && !isRestaurantOwner) {
       return res.status(403).json({ success: false, message: 'You can only update bookings for your restaurant' });
     }
+    if (status === 'confirmed') {
+      // A booking may only be confirmed once payment is captured — never
+      // on an unpaid / pending_payment booking.
+      const capturedPayment = await Payment.findOne({ booking: booking._id, status: 'captured' });
+      if (!capturedPayment) {
+        return res.status(400).json({
+          success: false,
+          message: 'Booking cannot be confirmed: no captured payment exists for it',
+        });
+      }
+    }
     const wasCancelled = booking.status === 'cancelled';
     booking.status = status;
     await booking.save();
     // A status change TO cancelled runs the same side effects as a cancel:
-    // refund paid mock payments + promote the earliest waitlisted user.
+    // refund a captured payment via Razorpay (or close the payment record
+    // out when no gateway is configured) + promote the earliest waitlisted user.
     if (status === 'cancelled' && !wasCancelled) {
       await handleCancellation(booking);
       await createNotification(
@@ -234,10 +332,36 @@ const updateBookingStatus = async (req, res) => {
   }
 };
 
+// Sweeper — cancels pending_payment bookings whose payment window has
+// expired. Runs on a 5-minute interval started by server.js; it reuses
+// handleCancellation so an expired booking gets exactly the same side
+// effects as a normal cancellation (payment closed out + waitlist
+// promotion). Expired bookings become 'cancelled', NOT a separate
+// 'expired' status. Returns how many bookings were swept.
+const sweepExpiredPendingBookings = async () => {
+  const expired = await Booking.find({
+    status: 'pending_payment',
+    paymentExpiresAt: { $lt: new Date() },
+  });
+  for (const booking of expired) {
+    booking.status = 'cancelled';
+    await booking.save();
+    await handleCancellation(booking);
+    await createNotification(
+      booking.user,
+      'booking_cancelled',
+      `Your booking for ${booking.date.toISOString().slice(0, 10)} (${booking.timeSlot}) was cancelled because payment was not completed in time.`,
+      booking._id
+    );
+  }
+  return expired.length;
+};
+
 module.exports = {
   createBooking,
   getMyBookings,
   getOwnerBookings,
   cancelBooking,
   updateBookingStatus,
+  sweepExpiredPendingBookings,
 };

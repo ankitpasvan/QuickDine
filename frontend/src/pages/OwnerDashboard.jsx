@@ -700,7 +700,7 @@ export default function OwnerDashboard() {
 
       <section className="dashboard-section">
         <h2>Payments for my restaurants ({ownerPayments.length})</h2>
-        <p className="muted">Mock/demo payments only — no real money.</p>
+        <p className="muted">Payments via Razorpay — Test Mode until live keys are added.</p>
         {ownerPayments.length === 0 && !loading && (
           <div className="card empty"><p>No payments for your restaurants yet.</p></div>
         )}

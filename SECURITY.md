@@ -128,7 +128,9 @@ noted.
 | `DELETE /api/reviews/:id` | Auth (controller: review's author or admin) |
 | `GET /api/restaurants/:id/menu` | Public |
 | `POST /api/restaurants/:id/menu`, `PUT /api/menu/:id`, `DELETE /api/menu/:id` | Auth + owner/admin (+ ownership check) |
-| `POST /api/payments/create`, `GET /api/payments/my`, `GET /api/payments/booking/:bookingId` | Auth (controller checks booking ownership) |
+| `POST /api/payments/create-order`, `POST /api/payments/verify`, `GET /api/payments/my`, `GET /api/payments/booking/:bookingId` | Auth (controllers check booking ownership; see section 7) |
+| `POST /api/payments/webhook` | **Public — no auth by design** (authenticity comes from the `X-Razorpay-Signature` HMAC, section 7) |
+| `POST /api/payments/:id/refund` | Auth + **admin** (section 7) |
 | `POST /api/waitlist`, `GET /api/waitlist/my` | Auth |
 | `GET /api/waitlist/restaurant/:id` | Auth + owner/admin |
 | `PUT /api/waitlist/:id/cancel` | Auth (controller: entry's user, restaurant owner, or admin) |
@@ -146,6 +148,123 @@ noted.
    never verified the token or the role, so any signed-in customer could
    list pending/rejected restaurants. Now the JWT is verified and the
    database role must be `owner` or `admin` (401/403 otherwise).
+
+## 7. Payments — Razorpay (real gateway; mock payments removed)
+
+There is no mock payment path anywhere in the backend. The old
+`POST /api/payments/create` (which generated a `MOCK_` transaction id and
+marked the payment paid immediately, with no money moving) is deleted.
+A booking is confirmed only after Razorpay reports a captured payment —
+via the checkout verify endpoint or the `payment.captured` webhook.
+No payment is ever marked paid on the word of the frontend alone.
+
+### Pricing rule — never trust the frontend
+
+- Payable amount = `guests × BOOKING_FEE_PER_GUEST` (default **₹199/guest**),
+  currency **INR**, stored on the booking as `totalAmount` (rupees) when
+  the booking is created.
+- The Razorpay order amount is `totalAmount × 100` (paise).
+- `POST /api/payments/create-order` takes **only** `{ bookingId }` in the
+  body. Any amount sent by the frontend is ignored; the amount always
+  comes from the booking's stored `totalAmount`. The same rule applies
+  to verify and to webhooks: an amount reported by the client or by a
+  webhook is validated against the stored booking total and the payment
+  is not confirmed on a mismatch.
+
+### Checkout flow and signature verification
+
+1. `POST /api/payments/create-order` (auth) — the booking must belong to
+   the caller, be status `pending_payment`, and not be expired
+   (`paymentExpiresAt`); otherwise **400**. A Razorpay order is created
+   (`amount` paise, `currency: 'INR'`, `receipt: 'qd_<bookingId>'`) and
+   a Payment is created (`status: 'created'`, `razorpayOrderId`, amount
+   in rupees). Older live (non-captured) payments for the booking are
+   cancelled so only one live order exists; a new order is created per
+   retry. Returns `{ orderId, amount (paise), currency, keyId, bookingId }`.
+   **503** when Razorpay is not configured. The response carries only the
+   public key id — never the secret.
+2. `POST /api/payments/verify` (auth) — body
+   `{ razorpay_order_id, razorpay_payment_id, razorpay_signature, bookingId }`.
+   The signature is verified server-side with
+   `verifyPaymentSignature(orderId, paymentId, signature, secret)` —
+   HMAC-SHA256 + `timingSafeEqual` — using `RAZORPAY_KEY_SECRET` from the
+   environment. A wrong or missing signature → **400** and the booking
+   is **not** confirmed. The payment is then fetched from Razorpay
+   (`client.payments.fetch`) and must be status **`captured` — captured
+   only**. An `authorized` payment is not accepted: authorization is not
+   capture, and confirming on it would confirm a booking no money was
+   taken for. A Razorpay fetch failure → **502**, booking stays
+   `pending_payment`. On success the payment is marked `captured`
+   (with `razorpayPaymentId` and the method from Razorpay's record), the
+   booking becomes `confirmed` with `paymentStatus: 'paid'`, and the user
+   is notified once.
+3. `POST /api/payments/webhook` (**public, no auth**) — Razorpay has no
+   JWT, so authenticity comes from the `X-Razorpay-Signature` header:
+   HMAC-SHA256 of the **raw request body** with
+   `RAZORPAY_WEBHOOK_SECRET`, compared with `crypto.timingSafeEqual`.
+   Missing/invalid signature → **400**; webhook secret not configured
+   → **503**. The JSON is parsed **only after** the signature verifies.
+   The raw body is preserved by `express.raw({ type: 'application/json' })`
+   mounted in `server.js` for `/api/payments/webhook` **before** the
+   global `express.json()` parser (body-parser skips re-parsing when
+   `req._body` is already set).
+
+### Webhook events (all idempotent — repeating an event changes nothing and notifies nobody twice)
+
+| Event | Effect |
+|---|---|
+| `payment.captured` | Marks the payment `captured` and confirms the booking (same transition as verify). A superseded (`cancelled`) order, an unknown order, or an amount that does not match the stored booking total is ignored (200, logged). |
+| `payment.failed` | Marks the payment `failed`. The booking **stays** `pending_payment` — it is not cancelled, so the customer can retry until `paymentExpiresAt`. A captured payment is never downgraded. |
+| `refund.processed` | `refundStatus: 'processed'`, payment `status: 'refunded'`, booking `paymentStatus: 'refunded'`. |
+| `refund.failed` | `refundStatus: 'failed'` (a failed refund may be retried). |
+| Any other event | `200` ignored. |
+
+### Key handling
+
+- `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
+  live in `backend/.env` only (placeholders in `backend/.env.example`,
+  never committed with real values). **No key or secret is ever invented,
+  hardcoded, logged, or sent to the frontend.** The secret key never
+  leaves the backend: the frontend receives only the public `keyId`
+  from `createOrder`, and the webhook secret is used only inside the
+  webhook handler. The key secret is passed to
+  `verifyPaymentSignature` from `process.env` at call time; all other
+  Razorpay access goes through `backend/config/razorpay.js`
+  (`isRazorpayConfigured`, `getRazorpayClient`, `getKeyId`,
+  `verifyPaymentSignature`).
+- The webhook endpoint is public by necessity (Razorpay calls it), but
+  it accepts nothing without a valid HMAC signature over the raw body,
+  and it never trusts webhook-supplied amounts.
+
+### Refunds (admin only)
+
+- `POST /api/payments/:id/refund` — auth + `authorize('admin')`. Body
+  `{ amount? }` — a partial refund in **rupees**, optional (omitted =
+  full refund of the stored payment amount; a partial amount must be
+  `> 0` and `≤` the payment amount). The payment must be `captured`
+  and must not already have a refund `initiated` or `processed`
+  (a `failed` refund may be retried); otherwise **400**. **503** when
+  Razorpay is not configured. On success it stores `refundId`,
+  `refundStatus: 'initiated'`, `refundAmount` (rupees) and moves the
+  payment to `refund_initiated`. The webhook's `refund.processed` /
+  `refund.failed` events later settle `refundStatus`.
+- No refund path is exposed to customers, and no refund is ever issued
+  from a client-supplied payment id — only from the stored payment's
+  `razorpayPaymentId`.
+
+### Idempotency
+
+- `verifyPayment`: a payment already `captured` for an order returns
+  success without re-confirming the booking or notifying again.
+- Webhook handlers check the stored payment/booking state before
+  applying a transition, so duplicate deliveries are no-ops.
+- `createOrder` cancels older live payment attempts for a booking, so
+  at most one order can confirm it; a superseded order is rejected by
+  both verify (**400**) and the webhook (ignored).
+- Expired pending bookings become `cancelled` via
+  `sweepExpiredPendingBookings` (bookingController), run from
+  `server.js` every 5 minutes inside the listen callback (with
+  `.unref()`), so an unpaid booking cannot be paid after its window.
 
 ### Known design choices (not vulnerabilities)
 

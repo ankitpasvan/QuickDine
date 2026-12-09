@@ -10,6 +10,7 @@ const connectDB = require('./config/db');
 const { initRedis, isRedisReady } = require('./config/redis');
 
 const authRoutes = require('./routes/auth');
+const { sweepExpiredPendingBookings } = require('./controllers/bookingController');
 const restaurantRoutes = require('./routes/restaurants');
 const bookingRoutes = require('./routes/bookings');
 const adminRoutes = require('./routes/admin');
@@ -40,6 +41,13 @@ app.use(
     },
   })
 );
+
+// Razorpay webhook needs the RAW body to verify its X-Razorpay-Signature
+// header (HMAC-SHA256 over the exact bytes Razorpay sent). Mount
+// express.raw() for this path BEFORE the global express.json() parser:
+// body-parser skips re-parsing when req._body is already set, so the
+// webhook handler receives req.body as a Buffer.
+app.use('/api/payments/webhook', express.raw({ type: 'application/json' }));
 
 // Keep JSON bodies small — the API takes no large payloads (images go
 // through Multer, not JSON).
@@ -137,6 +145,21 @@ const start = async () => {
   await connectDB();
   app.listen(PORT, () => {
     console.log(`QuickDine API running on port ${PORT}`);
+    // Expire unpaid pending_payment bookings every 5 minutes. Started
+    // here (inside the listen callback) so requiring server.js in tests
+    // does not start the sweeper as a side effect. .unref() so the
+    // timer alone never keeps the process alive. The typeof guard is
+    // for safety only — bookingController is expected to export
+    // sweepExpiredPendingBookings.
+    if (typeof sweepExpiredPendingBookings === 'function') {
+      setInterval(() => {
+        Promise.resolve(sweepExpiredPendingBookings()).catch((err) =>
+          console.error('Expired-booking sweep failed:', err.message)
+        );
+      }, 5 * 60 * 1000).unref();
+    } else {
+      console.warn('sweepExpiredPendingBookings is not exported by bookingController — expired pending bookings will not be swept');
+    }
   });
 };
 

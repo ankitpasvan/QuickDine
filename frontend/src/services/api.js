@@ -56,7 +56,13 @@ export const menuApi = {
 }
 
 export const paymentApi = {
-  create: (data) => api.post('/payments/create', data),
+  // Razorpay order for a booking. Backend returns
+  // { orderId, amount (paise), currency, keyId, bookingId }.
+  // Returns 503 while Razorpay keys are not configured.
+  createOrder: (bookingId) => api.post('/payments/create-order', { bookingId }),
+  // Verify a completed Razorpay payment. Body:
+  // { razorpay_order_id, razorpay_payment_id, razorpay_signature, bookingId }.
+  verify: (payload) => api.post('/payments/verify', payload),
   my: () => api.get('/payments/my'),
   forBooking: (bookingId) => api.get(`/payments/booking/${bookingId}`),
 }

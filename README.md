@@ -35,8 +35,9 @@ fetched, or copied.
 - **Phase 2:** reviews & ratings (1–5 stars, one review per user per
   restaurant; booking-less reviews allowed, one per booking when a
   `bookingId` is given; restaurant rating recomputed as the review
-  average), menu management (owner CRUD, public list), **mock** payments (no real money,
-  `MOCK_` transaction ids, refunded automatically on booking cancel), waitlist
+  average), menu management (owner CRUD, public list), **Razorpay** payments (Test Mode-ready;
+  a booking is confirmed only after Razorpay reports a captured payment, and cancelling a
+  confirmed booking initiates a full Razorpay refund — see `RAZORPAY_SETUP.md`), waitlist
   (join/cancel; earliest waiting entry auto-promoted on a booking cancel),
   in-app notifications (booking created/cancelled, waitlist promoted, payment,
   review) with a best-effort email copy only when SMTP is configured.
@@ -233,7 +234,7 @@ sets those, so `backend/.env` keeps the localhost values for the non-Docker run.
 
 - `Restaurants.jsx` refetches on each keystroke in the search box (no
   debounce) — works, could be polished later.
-- Phase 2 backend (reviews, menu, mock payments, waitlist, notifications,
+- Phase 2 backend (reviews, menu, Razorpay payments, waitlist, notifications,
   auto-logout session endpoint) is built and syntax-verified here, but NOT
   live-tested against MongoDB in this VM — run `cd backend && npm test` on
   the laptop (needs local MongoDB; tests use the `quickdine_test` database).
@@ -247,5 +248,6 @@ sets those, so `backend/.env` keeps the localhost values for the non-Docker run.
   running in this VM.** Must be tested on the laptop: `npm run seed`, then
   exercise the new endpoints (reviews, menu, payments, waitlist,
   notifications, `GET /api/auth/session`) against local MongoDB.
-- Payments are MOCK only (no real money, no Razorpay keys provided);
+- Payments are Razorpay (Test Mode-ready) — mock payments are removed; no payment works
+  until real Test Mode keys are added (see `RAZORPAY_SETUP.md`);
   SMTP email is skipped unless real SMTP details are added to `.env`.
