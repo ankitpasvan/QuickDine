@@ -14,6 +14,7 @@ export default function RestaurantDetail() {
   const { isAuthenticated, user, openAuthModal } = useAuth()
   const [restaurant, setRestaurant] = useState(null)
   const [tables, setTables] = useState([])
+  const [tablesError, setTablesError] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [tableId, setTableId] = useState('')
@@ -48,7 +49,18 @@ export default function RestaurantDetail() {
   useEffect(() => {
     let cancelled = false
     setLoading(true)
-    Promise.all([restaurantApi.get(id), restaurantApi.tables(id)])
+    setTablesError('')
+    // Tables load fail-soft: if the tables request fails, the page must
+    // still render (restaurant, menu, reviews, booking form with a clear
+    // message) instead of dying with one big error — the old Promise.all
+    // killed the whole page when /tables 500'd on slug URLs (2026-12-10).
+    const tablesRequest = restaurantApi
+      .tables(id)
+      .catch((err) => {
+        if (!cancelled) setTablesError(apiErrorMessage(err))
+        return { data: { tables: [] } }
+      })
+    Promise.all([restaurantApi.get(id), tablesRequest])
       .then(([rRes, tRes]) => {
         if (cancelled) return
         setRestaurant(rRes.data.restaurant || rRes.data)
@@ -117,7 +129,7 @@ export default function RestaurantDetail() {
     setBooking(true)
     try {
       const { data } = await bookingApi.create({
-        restaurantId: id,
+        restaurantId: restaurant?._id || id,
         tableId,
         date,
         timeSlot,
@@ -195,7 +207,7 @@ export default function RestaurantDetail() {
     }
     setReviewBusy(true)
     try {
-      await reviewApi.create(id, { rating: Number(rating), comment: comment.trim() })
+      await reviewApi.create(restaurant?._id || id, { rating: Number(rating), comment: comment.trim() })
       setComment('')
       setRating(5)
       setReviewMsg('Thanks! Your review was posted.')
@@ -228,7 +240,7 @@ export default function RestaurantDetail() {
     setWaitBusy(true)
     try {
       await waitlistApi.join({
-        restaurantId: id,
+        restaurantId: restaurant?._id || id,
         date: waitDate,
         timeSlot: waitSlot,
         guests: Number(waitGuests),
@@ -241,13 +253,15 @@ export default function RestaurantDetail() {
     }
   }
 
- 
+  // Time slots come from the restaurant itself (availableSlots) when the
+  // backend provides them; the hardcoded list is only a fallback.
   const availableSlots =
     Array.isArray(restaurant?.availableSlots) && restaurant.availableSlots.length > 0
       ? restaurant.availableSlots
       : TIME_SLOTS
 
-
+  // If the restaurant's own slots do not include the currently selected
+  // slot (e.g. the hardcoded default), switch to its first slot.
   useEffect(() => {
     if (!restaurant) return
     if (Array.isArray(restaurant.availableSlots) && restaurant.availableSlots.length > 0) {
@@ -255,7 +269,9 @@ export default function RestaurantDetail() {
       if (!slots.includes(timeSlot)) setTimeSlot(slots[0])
       if (!slots.includes(waitSlot)) setWaitSlot(slots[0])
     }
-
+    // Runs when the restaurant loads (or changes); timeSlot/waitSlot are
+    // intentionally not dependencies — this only corrects the selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restaurant])
   if (error) return <main className="container page"><div className="alert alert-error">{error}</div><Link to="/search">← Back to restaurants</Link></main>
   if (!restaurant) return <main className="container page"><div className="card empty"><p>Restaurant not found.</p></div></main>
@@ -266,7 +282,9 @@ export default function RestaurantDetail() {
     acc[cat].push(item)
     return acc
   }, {})
-  
+  // The header shows the STORED rating + reviewCount from the restaurant
+  // document. No average is computed from the review list anywhere, so the
+  // header can never disagree with a recomputed figure.
   const today = new Date().toISOString().slice(0, 10)
   const chefName = restaurant.chef || restaurant.owner?.name || restaurant.ownerName || 'Executive Chef'
   const reviewTotal = restaurant.reviewCount != null ? restaurant.reviewCount : reviews.length
@@ -322,7 +340,7 @@ export default function RestaurantDetail() {
             <section className="detail-section">
               <h3>Tables</h3>
               {tables.length === 0 ? (
-                <div className="card empty"><p>No tables listed for this restaurant yet.</p></div>
+                <div className="card empty"><p>{tablesError || 'No tables listed for this restaurant yet.'}</p></div>
               ) : (
                 <ul className="table-list">
                   {tables.map((t) => (

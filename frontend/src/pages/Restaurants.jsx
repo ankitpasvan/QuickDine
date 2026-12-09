@@ -3,6 +3,10 @@ import { useSearchParams } from 'react-router-dom'
 import { restaurantApi, apiErrorMessage } from '../services/api'
 import { RestaurantCard, toList } from './Home.jsx'
 
+// Screenshot-verified /search page (UI_SPEC_SCREENSHOTS.md section 7):
+// white search toolbar under the navbar, left Filters sidebar, 2-column
+// card grid. Filters are applied client-side against the full approved
+// list so multi-select cuisine (OR) works; URL params stay in sync.
 const CUISINE_FILTERS = ['Italian', 'French', 'Japanese', 'Steakhouse', 'Vegetarian']
 const PRICE_FILTERS = ['$', '$$', '$$$', '$$$$']
 const SORT_OPTIONS = [
@@ -60,7 +64,8 @@ export default function Restaurants() {
     }
   }, [date, guests])
 
-
+  // Keep filter state in sync with the URL (back/forward, cuisine tiles,
+  // hero search all land here with params).
   useEffect(() => {
     setDraftSearch(params.get('search') || '')
     setDraftLocation(params.get('location') || '')
@@ -71,7 +76,7 @@ export default function Restaurants() {
     setSort(params.get('sort') || 'newest')
     setDate(params.get('date') || '')
     setGuests(params.get('guests') || '')
-   
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params])
 
   const syncParams = (next) => {

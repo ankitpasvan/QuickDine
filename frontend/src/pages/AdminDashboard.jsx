@@ -37,7 +37,10 @@ export default function AdminDashboard() {
       setUsers(toList(uRes.data, 'users'))
       setBookings(toList(bRes.data, 'bookings'))
       setStats(sRes.data.stats || sRes.data || null)
-    
+      // Payments + reviews are read-only here. Every fetch is guarded: an
+      // endpoint error leaves an empty list instead of crashing the page.
+      // Payments: try GET /api/payments/my (admin may see all); if it comes
+      // back empty, fall back to per-booking fetches from the admin bookings.
       const allBookings = toList(bRes.data, 'bookings')
       let paymentList = []
       try {

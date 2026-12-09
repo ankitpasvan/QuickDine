@@ -27,7 +27,9 @@ export default function OwnerDashboard() {
   const [menuForm, setMenuForm] = useState({ name: '', description: '', price: '', category: '', isVeg: true, available: true })
   const [editingMenuId, setEditingMenuId] = useState(null)
   const [menuBusy, setMenuBusy] = useState(false)
- 
+  // Restaurant edit form (restaurantApi.update). Only the fields the
+  // server allows owners to change: name, description, cuisine, location,
+  // address, priceRange, chef, totalSeats, image.
   const [editingRestaurantId, setEditingRestaurantId] = useState(null)
   const [editForm, setEditForm] = useState(null)
   const [editSaving, setEditSaving] = useState(false)
@@ -50,7 +52,8 @@ export default function OwnerDashboard() {
         }
       }
       setTablesByRestaurant(tables)
-   
+      // Menu, reviews and waitlist per own restaurant; payments per booking.
+      // Each fetch is guarded so one failing endpoint never breaks the dashboard.
       const menus = {}
       const reviews = {}
       const waitlists = {}

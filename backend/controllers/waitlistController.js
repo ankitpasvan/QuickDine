@@ -1,7 +1,7 @@
 // Waitlist controller.
 // Business logic lives here; routes/waitlist.js only maps URLs to these functions.
-const Waitlist = require("../models/Waitlist");
-const Restaurant = require("../models/Restaurant");
+const Waitlist = require('../models/Waitlist');
+const { findRestaurantByIdOrSlug } = require('./restaurantController');
 
 // Normalise a date to midnight so same-day entries compare equal regardless of time.
 const startOfDay = (value) => {
@@ -10,68 +10,55 @@ const startOfDay = (value) => {
   return d;
 };
 
+// POST /api/waitlist — any authenticated user joins the waitlist.
+// Body: { restaurantId, date, timeSlot, guests }.
 const joinWaitlist = async (req, res) => {
   try {
     const { restaurantId, date, timeSlot, guests } = req.body;
     if (!restaurantId || !date || !timeSlot || !guests) {
       return res
         .status(400)
-        .json({
-          success: false,
-          message: "restaurantId, date, timeSlot and guests are required",
-        });
+        .json({ success: false, message: 'restaurantId, date, timeSlot and guests are required' });
     }
-    const restaurant = await Restaurant.findById(restaurantId);
+    const restaurant = await findRestaurantByIdOrSlug(restaurantId);
     if (!restaurant) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Restaurant not found" });
+      return res.status(404).json({ success: false, message: 'Restaurant not found' });
     }
-    if (restaurant.status !== "approved") {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: "Restaurant is not approved for waitlist yet",
-        });
+    if (restaurant.status !== 'approved') {
+      return res.status(400).json({ success: false, message: 'Restaurant is not approved for waitlist yet' });
     }
     const waitDate = startOfDay(date);
     if (Number.isNaN(waitDate.getTime())) {
-      return res.status(400).json({ success: false, message: "Invalid date" });
+      return res.status(400).json({ success: false, message: 'Invalid date' });
     }
     if (Number(guests) < 1) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Guest count must be at least 1" });
+      return res.status(400).json({ success: false, message: 'Guest count must be at least 1' });
     }
-
+    // Duplicate guard: one active entry per user + restaurant + date +
+    // timeSlot. A cancelled entry does not block re-joining.
     const existing = await Waitlist.findOne({
       user: req.user._id,
-      restaurant: restaurantId,
+      restaurant: restaurant._id,
       date: waitDate,
       timeSlot,
-      status: { $ne: "cancelled" },
+      status: { $ne: 'cancelled' },
     });
     if (existing) {
       return res
         .status(400)
-        .json({
-          success: false,
-          message:
-            "You are already on the waitlist for this restaurant, date and time slot",
-        });
+        .json({ success: false, message: 'You are already on the waitlist for this restaurant, date and time slot' });
     }
     const entry = await Waitlist.create({
       user: req.user._id,
-      restaurant: restaurantId,
+      restaurant: restaurant._id,
       date: waitDate,
       timeSlot,
       guests: Number(guests),
-      status: "waiting",
+      status: 'waiting',
     });
     const populated = await entry.populate([
-      { path: "restaurant", select: "name location" },
-      { path: "user", select: "name email" },
+      { path: 'restaurant', select: 'name location' },
+      { path: 'user', select: 'name email' },
     ]);
     res.status(201).json({ success: true, waitlist: populated });
   } catch (err) {
@@ -83,7 +70,7 @@ const joinWaitlist = async (req, res) => {
 const getMyWaitlist = async (req, res) => {
   try {
     const entries = await Waitlist.find({ user: req.user._id })
-      .populate("restaurant", "name location image")
+      .populate('restaurant', 'name location image')
       .sort({ date: -1, createdAt: -1 });
     res.json({ success: true, count: entries.length, waitlist: entries });
   } catch (err) {
@@ -94,23 +81,18 @@ const getMyWaitlist = async (req, res) => {
 // GET /api/waitlist/restaurant/:id — owner of that restaurant (or admin).
 const getRestaurantWaitlist = async (req, res) => {
   try {
-    const restaurant = await Restaurant.findById(req.params.id);
+    const restaurant = await findRestaurantByIdOrSlug(req.params.id);
     if (!restaurant) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Restaurant not found" });
+      return res.status(404).json({ success: false, message: 'Restaurant not found' });
     }
     const isOwner = restaurant.owner.toString() === req.user._id.toString();
-    if (!isOwner && req.user.role !== "admin") {
+    if (!isOwner && req.user.role !== 'admin') {
       return res
         .status(403)
-        .json({
-          success: false,
-          message: "Only the restaurant owner can view its waitlist",
-        });
+        .json({ success: false, message: 'Only the restaurant owner can view its waitlist' });
     }
-    const entries = await Waitlist.find({ restaurant: req.params.id })
-      .populate("user", "name email")
+    const entries = await Waitlist.find({ restaurant: restaurant._id })
+      .populate('user', 'name email')
       .sort({ date: 1, createdAt: 1 });
     res.json({ success: true, count: entries.length, waitlist: entries });
   } catch (err) {
@@ -121,36 +103,20 @@ const getRestaurantWaitlist = async (req, res) => {
 // PUT /api/waitlist/:id/cancel — the entry's user, the restaurant's owner, or admin.
 const cancelWaitlist = async (req, res) => {
   try {
-    const entry = await Waitlist.findById(req.params.id).populate(
-      "restaurant",
-      "owner",
-    );
+    const entry = await Waitlist.findById(req.params.id).populate('restaurant', 'owner');
     if (!entry) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Waitlist entry not found" });
+      return res.status(404).json({ success: false, message: 'Waitlist entry not found' });
     }
     const isOwner = entry.user.toString() === req.user._id.toString();
     const isRestaurantOwner =
-      entry.restaurant &&
-      entry.restaurant.owner.toString() === req.user._id.toString();
-    if (!isOwner && !isRestaurantOwner && req.user.role !== "admin") {
-      return res
-        .status(403)
-        .json({
-          success: false,
-          message: "You cannot cancel this waitlist entry",
-        });
+      entry.restaurant && entry.restaurant.owner.toString() === req.user._id.toString();
+    if (!isOwner && !isRestaurantOwner && req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: 'You cannot cancel this waitlist entry' });
     }
-    if (entry.status !== "waiting") {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          message: `Waitlist entry is already ${entry.status}`,
-        });
+    if (entry.status !== 'waiting') {
+      return res.status(400).json({ success: false, message: `Waitlist entry is already ${entry.status}` });
     }
-    entry.status = "cancelled";
+    entry.status = 'cancelled';
     await entry.save();
     res.json({ success: true, waitlist: entry });
   } catch (err) {
@@ -158,9 +124,4 @@ const cancelWaitlist = async (req, res) => {
   }
 };
 
-module.exports = {
-  joinWaitlist,
-  getMyWaitlist,
-  getRestaurantWaitlist,
-  cancelWaitlist,
-};
+module.exports = { joinWaitlist, getMyWaitlist, getRestaurantWaitlist, cancelWaitlist };

@@ -5,7 +5,9 @@ import { startBookingPayment } from '../utils/razorpay'
 import { useAuth } from '../context/AuthContext.jsx'
 import { toList } from './Home.jsx'
 
-
+// Per-guest rate used ONLY as a display fallback for bookings that carry
+// no totalAmount yet (older bookings). The chargeable amount is always the
+// booking's totalAmount from the backend.
 const FALLBACK_PRICE_PER_GUEST = 199
 
 function formatDate(value) {
@@ -77,11 +79,14 @@ export default function MyBookings() {
   const [cancellingWait, setCancellingWait] = useState(null)
   const [paying, setPaying] = useState(null)
   const [payStep, setPayStep] = useState('')
-
+  // Inline result card for the last payment attempt: { kind, message }.
+  // kind 'success' is only ever set after /api/payments/verify succeeds.
   const [payResult, setPayResult] = useState(null)
 
   const loadPayments = async (bookingList) => {
-  
+    // One call for all of the user's payments; match each payment to its
+    // booking by booking id. A failure here leaves payments empty (unpaid
+    // state) instead of breaking the bookings list.
     try {
       const { data } = await paymentApi.my()
       const list = toList(data, 'payments')
@@ -125,7 +130,8 @@ export default function MyBookings() {
     } finally {
       setLoading(false)
     }
-   
+    // Waitlist entries and the user's own reviews are independent of the
+    // bookings list: a failure here leaves them empty, never an error.
     try {
       const { data } = await waitlistApi.my()
       setWaitlist(toList(data, 'waitlist'))
@@ -183,7 +189,9 @@ export default function MyBookings() {
     }
   }
 
- 
+  // Real Razorpay payment: create-order -> Checkout -> verify -> refresh.
+  // The booking is shown as confirmed only after verify succeeds and the
+  // refreshed list comes back from the server.
   const onPay = async (booking) => {
     const id = booking._id || booking.id
     setPaying(id)
@@ -265,12 +273,15 @@ export default function MyBookings() {
           const payment = payments[String(id)]
           const payStatus = bookingPaymentStatus(b, payment)
           const paid = payStatus === 'paid'
-          
+          // The chargeable amount is the booking's totalAmount (rupees).
+          // Older bookings without one fall back to the per-guest rate.
           const totalAmount = b.totalAmount != null
             ? Number(b.totalAmount)
             : Number(b.guests || 1) * FALLBACK_PRICE_PER_GUEST
           const perGuest = Math.round((totalAmount / Number(b.guests || 1)) * 100) / 100
-         
+          // Payable while the booking awaits payment. Bookings created
+          // before the payment flow existed may be 'confirmed' yet unpaid;
+          // those stay payable too, so they are never stuck.
           const canPay =
             !paid &&
             (b.status === 'pending_payment' ||

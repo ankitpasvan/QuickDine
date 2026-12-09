@@ -210,7 +210,7 @@ export default function Navbar() {
               </NavLink>
               <Link
                 to="/register"
-                className={`btn btn-sm${transparent ? ' btn-signup-hero' : ' btn-primary'}`}
+                className="btn btn-sm btn-signup"
                 onClick={(e) => {
                   e.preventDefault()
                   close()

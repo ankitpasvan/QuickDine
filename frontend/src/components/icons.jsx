@@ -1,4 +1,6 @@
-
+// Shared SVG icons — single source of truth for the auth forms.
+// Used by AuthModal.jsx and AdminLogin.jsx; do not redefine these icons
+// locally in either file.
 export function EnvelopeIcon() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

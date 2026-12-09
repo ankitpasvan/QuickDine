@@ -1,3 +1,6 @@
+/* AuthModal — scoped styles only. Every selector below starts with
+   .auth-modal so nothing on other pages is affected. Visual language
+   matches the site: Playfair serif headings, black buttons, gold accent. */
 
 .auth-modal-overlay {
   position: fixed;

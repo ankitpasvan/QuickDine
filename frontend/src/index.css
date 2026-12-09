@@ -74,8 +74,15 @@ h1, h2, h3, h4 { font-family: var(--serif); font-weight: 600; line-height: 1.2; 
 .navbar-transparent .nav-links .btn-outline { border-color: #fff; color: #fff; }
 .navbar-transparent .nav-links .btn-outline:hover { background: #fff; color: var(--ink); }
 .navbar-solid .nav-links a.active { color: var(--ink); border-bottom: 2px solid var(--gold); }
-.btn-signup-hero { background: #fff; color: var(--ink); }
-.btn-signup-hero:hover { background: #eee; }
+/* SIGN UP button: black background, WHITE text, in BOTH navbar states
+   (transparent over the hero + solid white). The generic .nav-links a
+   rules (dark link colour) and the transparent-state white link colour
+   are more specific than .btn-primary, so they overrode the button text
+   colour — the button showed dark text on a black background
+   (found 2026-12-10). This rule is more specific than all of them and
+   sits after them, so the text stays white everywhere. */
+.navbar .nav-links a.btn-signup { background: var(--ink); color: #fff; }
+.navbar .nav-links a.btn-signup:hover { background: #000; color: #fff; }
 .nav-inner { display: flex; align-items: center; justify-content: space-between; min-height: 68px; gap: 16px; }
 .brand { font-family: var(--serif); font-size: 1.35rem; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 9px; }
 .brand svg { width: 26px; height: 26px; color: var(--ink); flex: none; }

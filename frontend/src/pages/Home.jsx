@@ -14,7 +14,8 @@ export function toList(data, key) {
   return []
 }
 
-
+// Display a slot as "5:00 PM". Backend slots arrive as "17:00" (24-hour);
+// values already in 12-hour form (or unparseable) pass through unchanged.
 export function formatSlot(slot) {
   if (typeof slot !== 'string') return slot
   const m = slot.trim().match(/^(\d{1,2}):(\d{2})$/)
@@ -26,7 +27,10 @@ export function formatSlot(slot) {
   return `${hours}:${minutes} ${meridiem}`
 }
 
-
+// Fixed cuisine tiles from the screenshot-verified spec (UI_SPEC_SCREENSHOTS.md).
+// Do NOT derive these from API data and do NOT add counts. Only VEGETARIAN
+// matches a seeded restaurant today; the others show an honest empty state
+// on /search. Thin line icons only, no emoji.
 const CUISINE_TILES = [
   {
     name: 'ITALIAN',
