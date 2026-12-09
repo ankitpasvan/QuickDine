@@ -1,0 +1,169 @@
+/* AdminLogin — scoped styles only. Every selector below starts with
+   .admin-login so nothing on other pages is affected. Distinct from the
+   customer site: dark charcoal panel, white card, black button. Field
+   style (underline inputs) matches the auth modal for consistency. */
+
+.admin-login-page {
+  min-height: calc(100vh - 72px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 16px;
+  background: #1a1a1a;
+}
+
+.admin-login-panel {
+  width: 100%;
+  max-width: 560px;
+}
+
+.admin-login-card {
+  background: var(--white, #fff);
+  border-radius: 10px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  padding: 36px 40px 28px;
+}
+
+.admin-login-brand {
+  text-align: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #999;
+  margin: 0 0 12px;
+}
+
+.admin-login-title {
+  font-family: var(--serif);
+  font-size: 1.8rem;
+  font-weight: 600;
+  text-align: center;
+  margin: 0 0 10px;
+  color: var(--ink, #111);
+}
+
+.admin-login-subhead {
+  text-align: center;
+  color: #777;
+  font-size: 0.95rem;
+  margin: 0 0 28px;
+}
+
+.admin-login-label {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #555;
+  margin: 18px 0 2px;
+}
+
+.admin-login-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.admin-login-field-icon {
+  position: absolute;
+  left: 2px;
+  display: flex;
+  align-items: center;
+  color: #999;
+  pointer-events: none;
+}
+
+.admin-login-field-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.admin-login-field input {
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid #d8d8d8;
+  border-radius: 0;
+  background: transparent;
+  padding: 11px 34px 11px 30px;
+  font-size: 0.98rem;
+  color: var(--ink, #111);
+  outline: none;
+  box-shadow: none;
+}
+
+.admin-login-field input::placeholder {
+  color: #b0b0b0;
+}
+
+.admin-login-field input:focus {
+  border-bottom-color: var(--ink, #111);
+}
+
+.admin-login-eye {
+  position: absolute;
+  right: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: #999;
+  border-radius: 50%;
+}
+
+.admin-login-eye:hover {
+  color: var(--ink, #111);
+}
+
+.admin-login-eye svg {
+  width: 19px;
+  height: 19px;
+}
+
+.admin-login-card .alert {
+  margin: 16px 0 0;
+}
+
+.admin-login-submit {
+  margin-top: 26px;
+  padding: 15px 20px;
+  font-size: 0.85rem;
+  letter-spacing: 0.16em;
+  background: #111;
+  border-color: #111;
+  color: #fff;
+}
+
+.admin-login-note {
+  text-align: center;
+  font-size: 0.85rem;
+  color: #777;
+  margin: 20px 0 0;
+}
+
+.admin-login-back {
+  display: block;
+  text-align: center;
+  font-size: 0.9rem;
+  color: var(--ink, #111);
+  margin-top: 14px;
+  text-decoration: none;
+}
+
+.admin-login-back:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 600px) {
+  .admin-login-card {
+    padding: 28px 22px 24px;
+  }
+
+  .admin-login-title {
+    font-size: 1.5rem;
+  }
+}

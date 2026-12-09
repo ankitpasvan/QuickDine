@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+frontend/dist/
+dist/
+
+# Locally uploaded restaurant images (Cloudinary fallback storage)
+backend/uploads/
+uploads/
+
+# Environment files — NEVER commit real secrets.
+# Only .env.example files (placeholders) belong in the repo.
+.env
+.env.*
+!.env.example
+
+# Test coverage
+coverage/
+
+# Logs
+*.log
+logs/
+
+# Vercel CLI local state
+.vercel
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
