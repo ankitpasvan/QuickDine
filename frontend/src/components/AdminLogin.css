@@ -1,7 +1,4 @@
-/* AdminLogin — scoped styles only. Every selector below starts with
-   .admin-login so nothing on other pages is affected. Distinct from the
-   customer site: dark charcoal panel, white card, black button. Field
-   style (underline inputs) matches the auth modal for consistency. */
+
 
 .admin-login-page {
   min-height: calc(100vh - 72px);

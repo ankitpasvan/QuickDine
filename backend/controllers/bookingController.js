@@ -1,23 +1,13 @@
 // Booking controller.
-// Business logic lives here; routes/bookings.js only maps URLs to these functions.
-const Booking = require('../models/Booking');
-const Restaurant = require('../models/Restaurant');
-const Table = require('../models/Table');
-const Payment = require('../models/Payment');
-const Waitlist = require('../models/Waitlist');
-const { createNotification } = require('../utils/notify');
-const { getRazorpayClient } = require('../config/razorpay');
 
-// ---------------------------------------------------------------------------
-// PRICING — server-side only, NEVER trust an amount sent by the frontend.
-// Payable amount = guests x BOOKING_FEE_PER_GUEST (rupees, INR).
-//   Default fee: Rs 199 per guest. Change it with ONE env var:
-//   BOOKING_FEE_PER_GUEST=<rupees> (must be >= 1; anything lower or
-//   non-numeric falls back to 199). The fee is baked into the booking as
-//   totalAmount at creation; the Razorpay order amount is totalAmount x 100
-//   (paise). A booking stays payable for BOOKING_PAYMENT_TIMEOUT_MINUTES
-//   (default 15) minutes, then expires and is cancelled by the sweeper.
-// ---------------------------------------------------------------------------
+const Booking = require("../models/Booking");
+const Restaurant = require("../models/Restaurant");
+const Table = require("../models/Table");
+const Payment = require("../models/Payment");
+const Waitlist = require("../models/Waitlist");
+const { createNotification } = require("../utils/notify");
+const { getRazorpayClient } = require("../config/razorpay");
+
 const DEFAULT_BOOKING_FEE_PER_GUEST = 199;
 const DEFAULT_PAYMENT_TIMEOUT_MINUTES = 15;
 
@@ -31,55 +21,51 @@ const getBookingFeePerGuest = () => {
 
 const getPaymentTimeoutMinutes = () => {
   const raw = Number(process.env.BOOKING_PAYMENT_TIMEOUT_MINUTES);
-  if (!process.env.BOOKING_PAYMENT_TIMEOUT_MINUTES || Number.isNaN(raw) || raw <= 0) {
+  if (
+    !process.env.BOOKING_PAYMENT_TIMEOUT_MINUTES ||
+    Number.isNaN(raw) ||
+    raw <= 0
+  ) {
     return DEFAULT_PAYMENT_TIMEOUT_MINUTES;
   }
   return raw;
 };
 
-// Side effects of a booking becoming cancelled (shared by cancelBooking,
-// updateBookingStatus and sweepExpiredPendingBookings so a cancellation
-// never skips them):
-//  1. Money: if Razorpay is configured and the booking has a captured
-//     payment, a full refund is initiated through Razorpay and the Payment
-//     is marked refundStatus 'initiated' (the webhook later confirms it as
-//     refunded — it is NEVER marked refunded synchronously). If Razorpay
-//     is NOT configured, any paid payment record is marked 'cancelled',
-//     NOT refunded, because no real refund was issued.
-//  2. The earliest still-waiting waitlist entry for the same restaurant /
-//     date / time slot is promoted and that user is notified.
-// Call only on a real confirmed/pending_payment -> cancelled transition.
 const handleCancellation = async (booking) => {
   const razorpay = getRazorpayClient();
-  const capturedPayments = await Payment.find({ booking: booking._id, status: 'captured' });
+  const capturedPayments = await Payment.find({
+    booking: booking._id,
+    status: "captured",
+  });
   if (razorpay && capturedPayments.length > 0) {
     // Confirmed + paid booking, live gateway: refund the full amount.
     // Payment.amount is in RUPEES; Razorpay takes paise.
     for (const payment of capturedPayments) {
       try {
-        const refund = await razorpay.payments.refund(payment.razorpayPaymentId, {
-          amount: Math.round(payment.amount * 100),
-        });
-        payment.refundId = refund && refund.id ? refund.id : '';
-        payment.refundStatus = 'initiated';
+        const refund = await razorpay.payments.refund(
+          payment.razorpayPaymentId,
+          {
+            amount: Math.round(payment.amount * 100),
+          },
+        );
+        payment.refundId = refund && refund.id ? refund.id : "";
+        payment.refundStatus = "initiated";
         payment.refundAmount = payment.amount;
-        payment.status = 'refund_initiated';
+        payment.status = "refund_initiated";
         await payment.save();
       } catch (err) {
-        // The cancellation itself still goes through; the refund is left
-        // marked 'failed' on the Payment so it can be retried / investigated.
-        console.error(`Razorpay refund failed for payment ${payment._id}:`, err.message);
-        payment.refundStatus = 'failed';
+        console.error(
+          `Razorpay refund failed for payment ${payment._id}:`,
+          err.message,
+        );
+        payment.refundStatus = "failed";
         await payment.save();
       }
     }
   } else {
-    // No live gateway (or no captured payment): close out any paid
-    // payment records as 'cancelled' — never 'refunded', since no real
-    // refund was issued.
     await Payment.updateMany(
-      { booking: booking._id, status: { $in: ['paid', 'captured'] } },
-      { status: 'cancelled' }
+      { booking: booking._id, status: { $in: ["paid", "captured"] } },
+      { status: "cancelled" },
     );
   }
 
@@ -87,19 +73,24 @@ const handleCancellation = async (booking) => {
     restaurant: booking.restaurant,
     date: booking.date,
     timeSlot: booking.timeSlot,
-    status: 'waiting',
+    status: "waiting",
   }).sort({ createdAt: 1 });
   if (next) {
-    next.status = 'promoted';
+    next.status = "promoted";
     await next.save();
-    const restaurant = await Restaurant.findById(booking.restaurant).select('name');
+    const restaurant = await Restaurant.findById(booking.restaurant).select(
+      "name",
+    );
     await createNotification(
       next.user,
-      'waitlist_promoted',
-      `Good news — a table opened up at ${restaurant ? restaurant.name : 'the restaurant'} for ${
-        booking.date.toISOString().slice(0, 10)
-      } (${booking.timeSlot}). You have been moved off the waitlist; book it before it goes.`,
-      booking._id
+      "waitlist_promoted",
+      `Good news — a table opened up at ${restaurant ? restaurant.name : "the restaurant"} for ${booking.date
+        .toISOString()
+        .slice(
+          0,
+          10,
+        )} (${booking.timeSlot}). You have been moved off the waitlist; book it before it goes.`,
+      booking._id,
     );
   }
 };
@@ -114,63 +105,87 @@ const startOfDay = (value) => {
 // POST /api/bookings — customer (any authenticated user). Rejects double-booking.
 const createBooking = async (req, res) => {
   try {
-    const { restaurantId, tableId, date, timeSlot, startTime, endTime, guests, specialRequests } = req.body;
+    const {
+      restaurantId,
+      tableId,
+      date,
+      timeSlot,
+      startTime,
+      endTime,
+      guests,
+      specialRequests,
+    } = req.body;
     if (!restaurantId || !tableId || !date || !timeSlot || !guests) {
       return res
         .status(400)
-        .json({ success: false, message: 'restaurantId, tableId, date, timeSlot and guests are required' });
+        .json({
+          success: false,
+          message:
+            "restaurantId, tableId, date, timeSlot and guests are required",
+        });
     }
 
     const restaurant = await Restaurant.findById(restaurantId);
     if (!restaurant) {
-      return res.status(404).json({ success: false, message: 'Restaurant not found' });
+      return res
+        .status(404)
+        .json({ success: false, message: "Restaurant not found" });
     }
-    if (restaurant.status !== 'approved') {
-      return res.status(400).json({ success: false, message: 'Restaurant is not approved for bookings yet' });
+    if (restaurant.status !== "approved") {
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "Restaurant is not approved for bookings yet",
+        });
     }
 
     const table = await Table.findById(tableId);
     if (!table || table.restaurant.toString() !== restaurantId) {
-      return res.status(404).json({ success: false, message: 'Table not found for this restaurant' });
+      return res
+        .status(404)
+        .json({
+          success: false,
+          message: "Table not found for this restaurant",
+        });
     }
-    if (table.status !== 'available') {
-      return res.status(400).json({ success: false, message: 'Table is not available' });
+    if (table.status !== "available") {
+      return res
+        .status(400)
+        .json({ success: false, message: "Table is not available" });
     }
     if (guests > table.capacity) {
       return res
         .status(400)
-        .json({ success: false, message: `Guest count (${guests}) exceeds table capacity (${table.capacity})` });
+        .json({
+          success: false,
+          message: `Guest count (${guests}) exceeds table capacity (${table.capacity})`,
+        });
     }
 
     const bookingDate = startOfDay(date);
     if (Number.isNaN(bookingDate.getTime())) {
-      return res.status(400).json({ success: false, message: 'Invalid date' });
+      return res.status(400).json({ success: false, message: "Invalid date" });
     }
 
-    // Double-booking check: same table + same date + same time slot.
-    // Confirmed bookings always block. A pending_payment booking blocks
-    // only while it is still within its payment window (lazy expiry);
-    // an expired pending_payment booking does not block.
-    // Always reads MongoDB live — never cached.
     const clash = await Booking.findOne({
       table: tableId,
       date: bookingDate,
       timeSlot,
       $or: [
-        { status: 'confirmed' },
-        { status: 'pending_payment', paymentExpiresAt: { $gt: new Date() } },
+        { status: "confirmed" },
+        { status: "pending_payment", paymentExpiresAt: { $gt: new Date() } },
       ],
     });
     if (clash) {
       return res
         .status(400)
-        .json({ success: false, message: 'This table is already booked for that date and time slot' });
+        .json({
+          success: false,
+          message: "This table is already booked for that date and time slot",
+        });
     }
 
-    // Pricing is computed server-side from the guest count (see PRICING
-    // block above): totalAmount = guests x fee, currency INR. The booking
-    // starts as pending_payment and must be paid within the timeout or it
-    // expires and is cancelled by the sweeper.
     const feePerGuest = getBookingFeePerGuest();
     const paymentTimeoutMinutes = getPaymentTimeoutMinutes();
     const booking = await Booking.create({
@@ -183,32 +198,37 @@ const createBooking = async (req, res) => {
       endTime,
       guests,
       specialRequests,
-      status: 'pending_payment',
+      status: "pending_payment",
       totalAmount: Number(guests) * feePerGuest,
-      currency: 'INR',
-      paymentStatus: 'unpaid',
-      paymentExpiresAt: new Date(Date.now() + paymentTimeoutMinutes * 60 * 1000),
+      currency: "INR",
+      paymentStatus: "unpaid",
+      paymentExpiresAt: new Date(
+        Date.now() + paymentTimeoutMinutes * 60 * 1000,
+      ),
     });
 
     // Notify the customer that the table is reserved pending payment.
     await createNotification(
       req.user._id,
-      'booking_created',
+      "booking_created",
       `Your table at ${restaurant.name} is reserved for ${bookingDate.toISOString().slice(0, 10)} (${timeSlot}) for ${guests} guest(s). Complete payment of ₹${booking.totalAmount} within ${paymentTimeoutMinutes} minutes to confirm it.`,
-      booking._id
+      booking._id,
     );
 
     const populated = await booking.populate([
-      { path: 'restaurant', select: 'name location cuisine' },
-      { path: 'table', select: 'tableNumber capacity type' },
-      { path: 'user', select: 'name email' },
+      { path: "restaurant", select: "name location cuisine" },
+      { path: "table", select: "tableNumber capacity type" },
+      { path: "user", select: "name email" },
     ]);
     res.status(201).json({ success: true, booking: populated });
   } catch (err) {
     if (err.code === 11000) {
       return res
         .status(400)
-        .json({ success: false, message: 'This table is already booked for that date and time slot' });
+        .json({
+          success: false,
+          message: "This table is already booked for that date and time slot",
+        });
     }
     res.status(500).json({ success: false, message: err.message });
   }
@@ -218,8 +238,8 @@ const createBooking = async (req, res) => {
 const getMyBookings = async (req, res) => {
   try {
     const bookings = await Booking.find({ user: req.user._id })
-      .populate('restaurant', 'name location cuisine image')
-      .populate('table', 'tableNumber capacity type')
+      .populate("restaurant", "name location cuisine image")
+      .populate("table", "tableNumber capacity type")
       .sort({ date: -1, createdAt: -1 });
     res.json({ success: true, count: bookings.length, bookings });
   } catch (err) {
@@ -230,11 +250,15 @@ const getMyBookings = async (req, res) => {
 // GET /api/bookings/owner — bookings for the signed-in owner's restaurants.
 const getOwnerBookings = async (req, res) => {
   try {
-    const myRestaurants = await Restaurant.find({ owner: req.user._id }).select('_id');
-    const bookings = await Booking.find({ restaurant: { $in: myRestaurants.map((r) => r._id) } })
-      .populate('user', 'name email')
-      .populate('restaurant', 'name location')
-      .populate('table', 'tableNumber capacity type')
+    const myRestaurants = await Restaurant.find({ owner: req.user._id }).select(
+      "_id",
+    );
+    const bookings = await Booking.find({
+      restaurant: { $in: myRestaurants.map((r) => r._id) },
+    })
+      .populate("user", "name email")
+      .populate("restaurant", "name location")
+      .populate("table", "tableNumber capacity type")
       .sort({ date: -1, createdAt: -1 });
     res.json({ success: true, count: bookings.length, bookings });
   } catch (err) {
@@ -245,34 +269,41 @@ const getOwnerBookings = async (req, res) => {
 // PUT /api/bookings/:id/cancel — the booking's customer, or the restaurant's owner.
 const cancelBooking = async (req, res) => {
   try {
-    const booking = await Booking.findById(req.params.id).populate('restaurant', 'owner name');
+    const booking = await Booking.findById(req.params.id).populate(
+      "restaurant",
+      "owner name",
+    );
     if (!booking) {
-      return res.status(404).json({ success: false, message: 'Booking not found' });
+      return res
+        .status(404)
+        .json({ success: false, message: "Booking not found" });
     }
     const isOwner = booking.user.toString() === req.user._id.toString();
     const isRestaurantOwner =
-      booking.restaurant && booking.restaurant.owner.toString() === req.user._id.toString();
-    const isAdmin = req.user.role === 'admin';
+      booking.restaurant &&
+      booking.restaurant.owner.toString() === req.user._id.toString();
+    const isAdmin = req.user.role === "admin";
     if (!isOwner && !isRestaurantOwner && !isAdmin) {
-      return res.status(403).json({ success: false, message: 'You cannot cancel this booking' });
+      return res
+        .status(403)
+        .json({ success: false, message: "You cannot cancel this booking" });
     }
-    if (booking.status === 'cancelled') {
-      return res.status(400).json({ success: false, message: 'Booking is already cancelled' });
+    if (booking.status === "cancelled") {
+      return res
+        .status(400)
+        .json({ success: false, message: "Booking is already cancelled" });
     }
-    booking.status = 'cancelled';
+    booking.status = "cancelled";
     await booking.save();
-    // A captured payment is refunded via Razorpay (or the payment record
-    // is closed out when no gateway is configured); the earliest
-    // waitlisted user for this restaurant/date/time slot is promoted
-    // and notified.
+
     await handleCancellation(booking);
     await createNotification(
       booking.user,
-      'booking_cancelled',
-      `Your booking at ${booking.restaurant ? booking.restaurant.name : 'the restaurant'} for ${booking.date
+      "booking_cancelled",
+      `Your booking at ${booking.restaurant ? booking.restaurant.name : "the restaurant"} for ${booking.date
         .toISOString()
         .slice(0, 10)} (${booking.timeSlot}) has been cancelled.`,
-      booking._id
+      booking._id,
     );
     res.json({ success: true, booking });
   } catch (err) {
@@ -284,46 +315,62 @@ const cancelBooking = async (req, res) => {
 const updateBookingStatus = async (req, res) => {
   try {
     const { status } = req.body;
-    if (!['confirmed', 'completed', 'cancelled'].includes(status)) {
+    if (!["confirmed", "completed", "cancelled"].includes(status)) {
       return res
         .status(400)
-        .json({ success: false, message: 'Status must be confirmed, completed or cancelled' });
+        .json({
+          success: false,
+          message: "Status must be confirmed, completed or cancelled",
+        });
     }
-    const booking = await Booking.findById(req.params.id).populate('restaurant', 'owner name');
+    const booking = await Booking.findById(req.params.id).populate(
+      "restaurant",
+      "owner name",
+    );
     if (!booking) {
-      return res.status(404).json({ success: false, message: 'Booking not found' });
+      return res
+        .status(404)
+        .json({ success: false, message: "Booking not found" });
     }
     const isRestaurantOwner =
-      booking.restaurant && booking.restaurant.owner.toString() === req.user._id.toString();
-    if (req.user.role !== 'admin' && !isRestaurantOwner) {
-      return res.status(403).json({ success: false, message: 'You can only update bookings for your restaurant' });
+      booking.restaurant &&
+      booking.restaurant.owner.toString() === req.user._id.toString();
+    if (req.user.role !== "admin" && !isRestaurantOwner) {
+      return res
+        .status(403)
+        .json({
+          success: false,
+          message: "You can only update bookings for your restaurant",
+        });
     }
-    if (status === 'confirmed') {
+    if (status === "confirmed") {
       // A booking may only be confirmed once payment is captured — never
-      // on an unpaid / pending_payment booking.
-      const capturedPayment = await Payment.findOne({ booking: booking._id, status: 'captured' });
+
+      const capturedPayment = await Payment.findOne({
+        booking: booking._id,
+        status: "captured",
+      });
       if (!capturedPayment) {
         return res.status(400).json({
           success: false,
-          message: 'Booking cannot be confirmed: no captured payment exists for it',
+          message:
+            "Booking cannot be confirmed: no captured payment exists for it",
         });
       }
     }
-    const wasCancelled = booking.status === 'cancelled';
+    const wasCancelled = booking.status === "cancelled";
     booking.status = status;
     await booking.save();
-    // A status change TO cancelled runs the same side effects as a cancel:
-    // refund a captured payment via Razorpay (or close the payment record
-    // out when no gateway is configured) + promote the earliest waitlisted user.
-    if (status === 'cancelled' && !wasCancelled) {
+
+    if (status === "cancelled" && !wasCancelled) {
       await handleCancellation(booking);
       await createNotification(
         booking.user,
-        'booking_cancelled',
-        `Your booking at ${booking.restaurant ? booking.restaurant.name : 'the restaurant'} for ${booking.date
+        "booking_cancelled",
+        `Your booking at ${booking.restaurant ? booking.restaurant.name : "the restaurant"} for ${booking.date
           .toISOString()
           .slice(0, 10)} (${booking.timeSlot}) has been cancelled.`,
-        booking._id
+        booking._id,
       );
     }
     res.json({ success: true, booking });
@@ -332,26 +379,20 @@ const updateBookingStatus = async (req, res) => {
   }
 };
 
-// Sweeper — cancels pending_payment bookings whose payment window has
-// expired. Runs on a 5-minute interval started by server.js; it reuses
-// handleCancellation so an expired booking gets exactly the same side
-// effects as a normal cancellation (payment closed out + waitlist
-// promotion). Expired bookings become 'cancelled', NOT a separate
-// 'expired' status. Returns how many bookings were swept.
 const sweepExpiredPendingBookings = async () => {
   const expired = await Booking.find({
-    status: 'pending_payment',
+    status: "pending_payment",
     paymentExpiresAt: { $lt: new Date() },
   });
   for (const booking of expired) {
-    booking.status = 'cancelled';
+    booking.status = "cancelled";
     await booking.save();
     await handleCancellation(booking);
     await createNotification(
       booking.user,
-      'booking_cancelled',
+      "booking_cancelled",
       `Your booking for ${booking.date.toISOString().slice(0, 10)} (${booking.timeSlot}) was cancelled because payment was not completed in time.`,
-      booking._id
+      booking._id,
     );
   }
   return expired.length;

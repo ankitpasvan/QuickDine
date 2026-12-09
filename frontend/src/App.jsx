@@ -17,11 +17,7 @@ function ProtectedRoute({ children, roles }) {
   const { user, loading, isAuthenticated, openAuthModal, authModal } = useAuth()
   const location = useLocation()
   const openedRef = useRef(false)
-  // Unauthenticated: open the auth modal (SIGN UP tab) with the attempted
-  // path stored as the redirect destination, and render the Discover page
-  // behind the modal. The URL stays on the attempted path; after a
-  // successful login the modal sends the user there. The modal is opened
-  // once per mount so closing it does not immediately reopen it.
+ 
   useEffect(() => {
     if (!loading && !isAuthenticated && !openedRef.current && !authModal.open) {
       openedRef.current = true

@@ -241,15 +241,13 @@ export default function RestaurantDetail() {
     }
   }
 
-  // Time slots come from the restaurant itself (availableSlots) when the
-  // backend provides them; the hardcoded list is only a fallback.
+ 
   const availableSlots =
     Array.isArray(restaurant?.availableSlots) && restaurant.availableSlots.length > 0
       ? restaurant.availableSlots
       : TIME_SLOTS
 
-  // If the restaurant's own slots do not include the currently selected
-  // slot (e.g. the hardcoded default), switch to its first slot.
+
   useEffect(() => {
     if (!restaurant) return
     if (Array.isArray(restaurant.availableSlots) && restaurant.availableSlots.length > 0) {
@@ -257,9 +255,7 @@ export default function RestaurantDetail() {
       if (!slots.includes(timeSlot)) setTimeSlot(slots[0])
       if (!slots.includes(waitSlot)) setWaitSlot(slots[0])
     }
-    // Runs when the restaurant loads (or changes); timeSlot/waitSlot are
-    // intentionally not dependencies — this only corrects the selection.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
   }, [restaurant])
   if (error) return <main className="container page"><div className="alert alert-error">{error}</div><Link to="/search">← Back to restaurants</Link></main>
   if (!restaurant) return <main className="container page"><div className="card empty"><p>Restaurant not found.</p></div></main>
@@ -270,9 +266,7 @@ export default function RestaurantDetail() {
     acc[cat].push(item)
     return acc
   }, {})
-  // The header shows the STORED rating + reviewCount from the restaurant
-  // document. No average is computed from the review list anywhere, so the
-  // header can never disagree with a recomputed figure.
+  
   const today = new Date().toISOString().slice(0, 10)
   const chefName = restaurant.chef || restaurant.owner?.name || restaurant.ownerName || 'Executive Chef'
   const reviewTotal = restaurant.reviewCount != null ? restaurant.reviewCount : reviews.length

@@ -6,9 +6,7 @@ const AuthContext = createContext(null)
 export const SESSION_EXPIRED_MESSAGE = 'Session expired, please login again'
 export const SLOT_ENDED_MESSAGE = 'Your booking time slot has ended, you have been logged out'
 
-// Decode the `exp` (seconds since epoch) claim from a JWT without verifying
-// it — verification happens on the backend; this is only for scheduling the
-// client-side auto-logout timer. Returns null when the token has no exp.
+
 function decodeTokenExp(token) {
   try {
     const payload = token.split('.')[1]
@@ -20,10 +18,7 @@ function decodeTokenExp(token) {
   }
 }
 
-// Parse the end of a time slot into minutes since local midnight.
-// Accepts "19:00-21:00" (end = 21:00), "19:00" and "07:00 PM" (single start
-// time — treated as a 2-hour slot, so end = start + 2h). Returns null when
-// the slot cannot be parsed.
+
 export function slotEndMinutes(timeSlot) {
   if (!timeSlot || typeof timeSlot !== 'string') return null
   const parseTime = (s) => {
@@ -65,10 +60,7 @@ export function AuthProvider({ children }) {
   const expiryTimer = useRef(null)
   const loggingOut = useRef(false)
 
-  // AUTH MODAL — global sign-in/sign-up dialog. { open, tab: 'signin' |
-  // 'signup', redirectTo: string | null }. Opening it never changes the
-  // URL; after a successful login/register the modal closes and the user
-  // goes to redirectTo (if set) or stays on the current page.
+ 
   const [authModal, setAuthModal] = useState({ open: false, tab: 'signin', redirectTo: null })
   const openAuthModal = useCallback((tab = 'signin', redirectTo = null) => {
     setAuthModal({ open: true, tab: tab === 'signup' ? 'signup' : 'signin', redirectTo: redirectTo || null })
@@ -89,12 +81,7 @@ export function AuthProvider({ children }) {
     }
   }, [])
 
-  // logout(reason?) — with a reason this is an AUTO-logout: the reason is
-  // stored and the sign-in modal opens on top of the current page showing
-  // it (no navigation to /login). Without a reason this is a manual logout
-  // and the caller decides where to go. Either way the server session is
-  // ended best-effort first (POST /api/auth/logout): failures are ignored,
-  // e.g. when already logged out or offline.
+
   const logout = useCallback(
     (reason) => {
       if (loggingOut.current && reason) return
@@ -118,11 +105,7 @@ export function AuthProvider({ children }) {
     [clearSession, openAuthModal],
   )
 
-  // Global 401 handling (see services/api.js): any data/action call that
-  // comes back 401 while a session token is stored means the session died
-  // server-side — clear it and open the sign-in modal with the expired
-  // message, exactly like the JWT-expiry auto-logout. If no token is
-  // stored there is nothing to expire, so do nothing.
+
   useEffect(() => {
     setUnauthorizedHandler(() => {
       if (localStorage.getItem('quickdine_token')) logout(SESSION_EXPIRED_MESSAGE)
@@ -130,10 +113,7 @@ export function AuthProvider({ children }) {
     return () => setUnauthorizedHandler(null)
   }, [logout])
 
-  // Schedule auto-logout at the JWT's real expiry. The backend default is
-  // now 2h (JWT_EXPIRES_IN) but the timer always uses the actual token exp,
-  // never a hardcoded duration. If the token carries no exp, fall back to
-  // GET /api/auth/session, which returns expiresAt as an ISO string.
+
   const scheduleExpiryLogout = useCallback(
     (sessionToken) => {
       if (expiryTimer.current) clearTimeout(expiryTimer.current)
@@ -196,14 +176,7 @@ export function AuthProvider({ children }) {
     }
   }, [token, clearSession, scheduleExpiryLogout])
 
-  // AUTO-LOGOUT — BOOKING-SLOT RULE:
-  // While logged in, check every 60 seconds whether the user has a CONFIRMED
-  // booking for TODAY whose timeSlot end time has already passed (e.g. slot
-  // "19:00-21:00" ends at 21:00 local time). If so, log them out with the
-  // slot-ended message. Only today's confirmed bookings count — future
-  // bookings never trigger this, and cancelled/completed bookings don't
-  // either. There are no exceptions to this rule (not even while the user is
-  // on a payment step for that booking).
+
   useEffect(() => {
     if (!token) return undefined
     let cancelled = false
@@ -239,9 +212,7 @@ export function AuthProvider({ children }) {
     const allowAdmin = options.allowAdmin === true
     const { data } = await authApi.login({ email, password })
     const loggedInUser = data.user
-    // Inspect the role BEFORE saving the session: an admin account must
-    // never be signed in through the customer modal, and a non-admin
-    // account must never be signed in through the Admin Console.
+   
     if (loggedInUser?.role === 'admin' && !allowAdmin) {
       const err = new Error('This is an administrator account. Please sign in at the Admin Console.')
       err.code = 'ADMIN_ACCOUNT'
