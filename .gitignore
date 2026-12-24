@@ -29,3 +29,13 @@ logs/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Internal notes - kept locally, not on GitHub
+UI_SPEC.md
+UI_SPEC_VERCEL.md
+UI_SPEC_SCREENSHOTS.md
+REFERENCE_DATA_VERCEL.json
+PROJECT_STATUS_AUDIT.md
+GITHUB_SETUP.md
+seed-indian-backup.js
+RAZORPAY_SETUP.md
