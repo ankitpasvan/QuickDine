@@ -10,6 +10,7 @@ const {
   createAdmin,
   getBookings,
   getStats,
+  sendTestEmail,
 } = require('../controllers/adminController');
 
 const router = express.Router();
@@ -37,5 +38,9 @@ router.get('/bookings', getBookings);
 
 // GET /api/admin/stats — counts: users, restaurants, pending, bookings, tables.
 router.get('/stats', getStats);
+
+// POST /api/admin/test-email — send a test email to verify SMTP setup
+// (admin-only via the router middleware above; 503 until SMTP is set).
+router.post('/test-email', sendTestEmail);
 
 module.exports = router;

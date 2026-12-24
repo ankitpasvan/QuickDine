@@ -36,6 +36,11 @@ const {
   getKeyId,
   verifyPaymentSignature,
 } = require('../config/razorpay');
+// Refund dispatch: the admin refund endpoint below routes to whichever
+// gateway the payment was made through. PhonePe/Paytm refund helpers
+// throw Errors with .status set (503 unconfigured / 502 gateway failure).
+const { refundPhonePePayment } = require('./phonepeController');
+const { refundPaytmPayment } = require('./paytmController');
 
 // Razorpay reports methods in lowercase ('upi', 'card', 'netbanking',
 // 'wallet', 'emi', 'paylater', ...). The Payment model accepts those
@@ -78,14 +83,26 @@ const confirmCapturedPayment = async (payment, booking, { paymentId, method, sig
 
   if (bookingWasPending) {
     const restaurant = booking.restaurant && booking.restaurant.name;
+    // skipEmail: the HTML confirmation email below covers this event —
+    // no duplicate plain-text copy.
     await createNotification(
       booking.user,
       'payment',
       `Payment of \u20B9${booking.totalAmount} received for your booking at ${
         restaurant || 'the restaurant'
       }. Your table is confirmed.`,
-      booking._id
+      booking._id,
+      { skipEmail: true }
     );
+    // HTML booking-confirmation email — best-effort, exactly once
+    // (atomic claim in utils/bookingEmail.js); a mail failure or
+    // unconfigured SMTP must never break payment confirmation.
+    try {
+      const { sendBookingConfirmationEmail } = require('../utils/bookingEmail');
+      await sendBookingConfirmationEmail(booking._id);
+    } catch (err) {
+      console.warn('Booking confirmation email failed (payment still confirmed):', err.message);
+    }
   }
 
   return { alreadyCaptured, bookingWasPending };
@@ -182,6 +199,7 @@ const createOrder = async (req, res) => {
     const payment = await Payment.create({
       booking: booking._id,
       user: req.user._id,
+      gateway: 'razorpay',
       amount: Number(booking.totalAmount), // rupees in the document
       status: 'created',
       razorpayOrderId: order.id,
@@ -490,11 +508,13 @@ const webhookHandler = async (req, res) => {
 // Body: { amount? } — partial refund in RUPEES, optional (omitted =
 // full refund of the stored payment amount). The payment must be
 // 'captured' and must not already have a refund 'initiated' or
-// 'processed' (a 'failed' refund may be retried). Stores refundId,
-// refundStatus 'initiated' and refundAmount (rupees), and moves the
-// payment to 'refund_initiated'. The webhook's refund.processed /
-// refund.failed events later settle refundStatus. 503 when Razorpay
-// is not configured.
+// 'processed' (a 'failed' refund may be retried). Dispatches to the
+// gateway the payment was made through (payment.gateway): Razorpay
+// below, PhonePe/Paytm via their controllers' refund helpers. Stores
+// refundId, refundStatus 'initiated' and refundAmount (rupees), and
+// moves the payment to 'refund_initiated'. Gateway webhooks/callbacks
+// later settle refundStatus. 503 when the relevant gateway is not
+// configured.
 const refundPayment = async (req, res) => {
   try {
     const payment = await Payment.findById(req.params.id);
@@ -522,6 +542,27 @@ const refundPayment = async (req, res) => {
         return res
           .status(400)
           .json({ success: false, message: 'Refund amount cannot exceed the payment amount' });
+      }
+    }
+
+    // Redirect gateways: refund through the gateway that took the money.
+    // Their helpers set refundId/refundStatus/refundAmount/status and
+    // throw Errors with .status (503 unconfigured, 502 gateway failure).
+    if (payment.gateway === 'phonepe' || payment.gateway === 'paytm') {
+      const refundFn = payment.gateway === 'phonepe' ? refundPhonePePayment : refundPaytmPayment;
+      try {
+        const { refundId } = await refundFn(payment, refundAmountRupees);
+        return res.json({
+          success: true,
+          payment,
+          refundId,
+          refundStatus: payment.refundStatus,
+          refundAmount: payment.refundAmount,
+        });
+      } catch (err) {
+        return res
+          .status(err.status || 502)
+          .json({ success: false, message: err.message });
       }
     }
 

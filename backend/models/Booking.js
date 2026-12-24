@@ -29,6 +29,12 @@ const bookingSchema = new mongoose.Schema(
       enum: ['unpaid', 'paid', 'refunded', 'failed'],
       default: 'unpaid',
     },
+    // Email idempotency stamps (utils/bookingEmail.js): set atomically
+    // when the HTML confirmation / cancellation email is claimed, so
+    // duplicate gateway callbacks can never send the email twice.
+    // Null = not sent yet.
+    confirmationEmailSentAt: { type: Date, default: null },
+    cancellationEmailSentAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

@@ -8,6 +8,9 @@ const Waitlist = require('../models/Waitlist');
 const { createNotification } = require('../utils/notify');
 const { getRazorpayClient } = require('../config/razorpay');
 const { findRestaurantByIdOrSlug } = require('./restaurantController');
+// Cancellation refunds dispatch to the gateway that took the money.
+const { refundPhonePePayment } = require('./phonepeController');
+const { refundPaytmPayment } = require('./paytmController');
 
 // ---------------------------------------------------------------------------
 // PRICING — server-side only, NEVER trust an amount sent by the frontend.
@@ -41,23 +44,33 @@ const getPaymentTimeoutMinutes = () => {
 // Side effects of a booking becoming cancelled (shared by cancelBooking,
 // updateBookingStatus and sweepExpiredPendingBookings so a cancellation
 // never skips them):
-//  1. Money: if Razorpay is configured and the booking has a captured
-//     payment, a full refund is initiated through Razorpay and the Payment
-//     is marked refundStatus 'initiated' (the webhook later confirms it as
-//     refunded — it is NEVER marked refunded synchronously). If Razorpay
-//     is NOT configured, any paid payment record is marked 'cancelled',
-//     NOT refunded, because no real refund was issued.
+//  1. Money: for each captured payment, a full refund is initiated
+//     through the gateway that took it (payment.gateway: Razorpay /
+//     PhonePe / Paytm) and the Payment is marked refundStatus
+//     'initiated' (gateway webhooks/callbacks later confirm it as
+//     refunded — it is NEVER marked refunded synchronously). If the
+//     refund cannot be initiated (gateway unconfigured or API error),
+//     the payment stays 'captured' with refundStatus 'failed' so an
+//     admin can retry it via POST /api/payments/:id/refund once keys
+//     exist — the record is never silently closed while money is owed.
+//     Legacy 'paid' records (pre-gateway) are closed out as 'cancelled'.
 //  2. The earliest still-waiting waitlist entry for the same restaurant /
 //     date / time slot is promoted and that user is notified.
 // Call only on a real confirmed/pending_payment -> cancelled transition.
 const handleCancellation = async (booking) => {
-  const razorpay = getRazorpayClient();
   const capturedPayments = await Payment.find({ booking: booking._id, status: 'captured' });
-  if (razorpay && capturedPayments.length > 0) {
-    // Confirmed + paid booking, live gateway: refund the full amount.
-    // Payment.amount is in RUPEES; Razorpay takes paise.
-    for (const payment of capturedPayments) {
-      try {
+  for (const payment of capturedPayments) {
+    try {
+      if (payment.gateway === 'phonepe') {
+        await refundPhonePePayment(payment, payment.amount);
+      } else if (payment.gateway === 'paytm') {
+        await refundPaytmPayment(payment, payment.amount);
+      } else {
+        const razorpay = getRazorpayClient();
+        if (!razorpay) {
+          throw new Error('Razorpay is not configured — refund cannot be initiated yet');
+        }
+        // Payment.amount is in RUPEES; Razorpay takes paise.
         const refund = await razorpay.payments.refund(payment.razorpayPaymentId, {
           amount: Math.round(payment.amount * 100),
         });
@@ -66,23 +79,24 @@ const handleCancellation = async (booking) => {
         payment.refundAmount = payment.amount;
         payment.status = 'refund_initiated';
         await payment.save();
-      } catch (err) {
-        // The cancellation itself still goes through; the refund is left
-        // marked 'failed' on the Payment so it can be retried / investigated.
-        console.error(`Razorpay refund failed for payment ${payment._id}:`, err.message);
-        payment.refundStatus = 'failed';
-        await payment.save();
       }
+    } catch (err) {
+      // The cancellation itself still goes through; the refund is left
+      // marked 'failed' on the Payment so it can be retried / investigated.
+      console.error(
+        `Refund failed for payment ${payment._id} (${payment.gateway || 'razorpay'}):`,
+        err.message
+      );
+      payment.refundStatus = 'failed';
+      await payment.save();
     }
-  } else {
-    // No live gateway (or no captured payment): close out any paid
-    // payment records as 'cancelled' — never 'refunded', since no real
-    // refund was issued.
-    await Payment.updateMany(
-      { booking: booking._id, status: { $in: ['paid', 'captured'] } },
-      { status: 'cancelled' }
-    );
   }
+  // Legacy pre-gateway 'paid' records: no gateway to refund through,
+  // close them out — never 'refunded', since no real refund was issued.
+  await Payment.updateMany(
+    { booking: booking._id, status: 'paid' },
+    { status: 'cancelled' }
+  );
 
   const next = await Waitlist.findOne({
     restaurant: booking.restaurant,
@@ -102,6 +116,22 @@ const handleCancellation = async (booking) => {
       } (${booking.timeSlot}). You have been moved off the waitlist; book it before it goes.`,
       booking._id
     );
+  }
+};
+
+// HTML cancellation email — only for a booking that WAS confirmed
+// (paid); an unpaid pending_payment expiry/cancel keeps the plain-text
+// notification copy instead. Exactly once (atomic claim in
+// utils/bookingEmail.js), best-effort: mail failure never breaks the
+// cancellation. Call AFTER handleCancellation so the refund line in
+// the email reflects the initiated refund.
+const sendCancellationEmailIfConfirmed = async (booking, wasConfirmed) => {
+  if (!wasConfirmed) return;
+  try {
+    const { sendBookingCancellationEmail } = require('../utils/bookingEmail');
+    await sendBookingCancellationEmail(booking._id);
+  } catch (err) {
+    console.warn('Booking cancellation email failed:', err.message);
   }
 };
 
@@ -260,12 +290,13 @@ const cancelBooking = async (req, res) => {
     if (booking.status === 'cancelled') {
       return res.status(400).json({ success: false, message: 'Booking is already cancelled' });
     }
+    const wasConfirmed = booking.status === 'confirmed';
     booking.status = 'cancelled';
     await booking.save();
-    // A captured payment is refunded via Razorpay (or the payment record
-    // is closed out when no gateway is configured); the earliest
-    // waitlisted user for this restaurant/date/time slot is promoted
-    // and notified.
+    // A captured payment is refunded via its gateway (or left
+    // refundStatus 'failed' for admin retry when unconfigured); the
+    // earliest waitlisted user for this restaurant/date/time slot is
+    // promoted and notified.
     await handleCancellation(booking);
     await createNotification(
       booking.user,
@@ -273,8 +304,12 @@ const cancelBooking = async (req, res) => {
       `Your booking at ${booking.restaurant ? booking.restaurant.name : 'the restaurant'} for ${booking.date
         .toISOString()
         .slice(0, 10)} (${booking.timeSlot}) has been cancelled.`,
-      booking._id
+      booking._id,
+      // Confirmed bookings get the HTML cancellation email instead of
+      // the plain-text copy (no duplicate emails).
+      { skipEmail: wasConfirmed }
     );
+    await sendCancellationEmailIfConfirmed(booking, wasConfirmed);
     res.json({ success: true, booking });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -311,11 +346,12 @@ const updateBookingStatus = async (req, res) => {
       }
     }
     const wasCancelled = booking.status === 'cancelled';
+    const wasConfirmed = booking.status === 'confirmed';
     booking.status = status;
     await booking.save();
     // A status change TO cancelled runs the same side effects as a cancel:
-    // refund a captured payment via Razorpay (or close the payment record
-    // out when no gateway is configured) + promote the earliest waitlisted user.
+    // refund a captured payment via its gateway (or leave it for admin
+    // retry when unconfigured) + promote the earliest waitlisted user.
     if (status === 'cancelled' && !wasCancelled) {
       await handleCancellation(booking);
       await createNotification(
@@ -324,8 +360,10 @@ const updateBookingStatus = async (req, res) => {
         `Your booking at ${booking.restaurant ? booking.restaurant.name : 'the restaurant'} for ${booking.date
           .toISOString()
           .slice(0, 10)} (${booking.timeSlot}) has been cancelled.`,
-        booking._id
+        booking._id,
+        { skipEmail: wasConfirmed }
       );
+      await sendCancellationEmailIfConfirmed(booking, wasConfirmed);
     }
     res.json({ success: true, booking });
   } catch (err) {

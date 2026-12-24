@@ -6,6 +6,7 @@ const Restaurant = require('../models/Restaurant');
 const Booking = require('../models/Booking');
 const Table = require('../models/Table');
 const { invalidateRestaurantCache } = require('../config/redis');
+const { sendEmail, isEmailConfigured } = require('../utils/email');
 
 // GET /api/admin/restaurants/pending — restaurants awaiting approval.
 const getPendingRestaurants = async (req, res) => {
@@ -127,6 +128,52 @@ const getStats = async (req, res) => {
   }
 };
 
+// POST /api/admin/test-email — send a short test email so the admin can
+// verify SMTP (backend/.env) without waiting for a real booking. Body
+// { to? } defaults to the signed-in admin's email. 503 when SMTP is not
+// configured (nothing is sent — never a fake success); 502 when the
+// send itself fails.
+const sendTestEmail = async (req, res) => {
+  try {
+    const to = (req.body && req.body.to) || req.user.email;
+    if (!isEmailConfigured()) {
+      return res.status(503).json({
+        success: false,
+        message:
+          'SMTP is not configured — set SMTP_HOST/SMTP_USER/SMTP_PASS in backend/.env (see PAYMENTS_SETUP.md)',
+      });
+    }
+    const sent = await sendEmail({
+      to,
+      subject: 'QuickDine — test email',
+      text:
+        'Hi,\n\n' +
+        'This is a test email from QuickDine. If you are reading this, ' +
+        'SMTP is configured correctly and booking confirmation emails ' +
+        'will be delivered.\n\n' +
+        '— Team QuickDine',
+      html:
+        '<div style="font-family:Arial,Helvetica,sans-serif;color:#111111;">' +
+        '<p style="font-size:22px;font-weight:bold;letter-spacing:0.08em;margin:0 0 16px 0;">' +
+        'QUICK<span style="color:#c9a227;">DINE</span></p>' +
+        '<p style="font-size:15px;line-height:1.6;">Hi,</p>' +
+        '<p style="font-size:15px;line-height:1.6;">This is a test email from QuickDine. ' +
+        'If you are reading this, SMTP is configured correctly and booking ' +
+        'confirmation emails will be delivered.</p>' +
+        '<p style="font-size:14px;">— Team QuickDine</p>' +
+        '</div>',
+    });
+    if (!sent) {
+      return res
+        .status(502)
+        .json({ success: false, message: `Test email could not be sent to ${to}` });
+    }
+    res.json({ success: true, message: `Test email sent to ${to}` });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 module.exports = {
   getPendingRestaurants,
   approveRestaurant,
@@ -135,4 +182,5 @@ module.exports = {
   createAdmin,
   getBookings,
   getStats,
+  sendTestEmail,
 };

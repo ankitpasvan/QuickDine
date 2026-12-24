@@ -18,6 +18,19 @@
 // refund). The verify API test also skips when the `razorpay` SDK is not
 // installed. With no keys and the SDK installed, 17 run and 3 skip.
 //
+// PhonePe/Paytm + confirmation-email tests (added 2026-12-24, Worker 4):
+// 14 more tests appended at the end of this file — 12 runnable with no
+// gateway/SMTP credentials (email template units, confirmation-email
+// claim release without SMTP, unconfigured PhonePe/Paytm -> 503,
+// garbage callbacks confirm nothing, Payment.gateway persistence,
+// admin test-email auth/503, PhonePe + Paytm checksum units) plus 2
+// conditional tests that run only with real sandbox credentials in
+// backend/.env (PHONEPE_CLIENT_ID/SECRET/VERSION, PAYTM_MERCHANT_ID/
+// KEY) and skip otherwise. Suite total is now 37 tests (23 before,
+// including the 3 slug tests): with no keys and the Razorpay SDK
+// installed, 32 run and 5 skip (2 manual-Checkout test.skip + 3
+// conditional credential tests).
+//
 // Database safety: the tests connect ONLY to `quickdine_test`
 // (MONGO_URI pinned in tests/setup.js before server.js is required). They
 // create their own data, wipe the collections before each test, and drop
@@ -925,5 +938,567 @@ describe('Slug restaurant URLs (kuro-omakase CastError regression)', () => {
       .set('Authorization', `Bearer ${signToken(customer)}`)
       .send({ rating: 5, comment: 'Great food' });
     expect(review.status).toBe(201);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PhonePe / Paytm / confirmation email (added 2026-12-24, Worker 4).
+// Same env hygiene as the Razorpay tests above: every test that needs a
+// gateway/SMTP state sets or clears it explicitly and restores the
+// loaded values afterwards — never rely on whatever backend/.env
+// happens to contain, and never use a real credential here (all values
+// below are obviously fake, test-only strings).
+// ---------------------------------------------------------------------------
+const {
+  renderBookingConfirmationEmail,
+  renderBookingCancellationEmail,
+  sendBookingConfirmationEmail,
+} = require('../utils/bookingEmail');
+const {
+  computeCallbackAuthorization,
+  verifyCallbackAuthorization,
+} = require('../config/phonepe');
+const { generateChecksum, verifyChecksum } = require('../config/paytm');
+
+const GATEWAY_AND_SMTP_ENV_VARS = [
+  'PHONEPE_ENV',
+  'PHONEPE_CLIENT_ID',
+  'PHONEPE_CLIENT_SECRET',
+  'PHONEPE_CLIENT_VERSION',
+  'PHONEPE_MERCHANT_ID',
+  'PHONEPE_SALT_KEY',
+  'PHONEPE_SALT_INDEX',
+  'PHONEPE_CALLBACK_USERNAME',
+  'PHONEPE_CALLBACK_PASSWORD',
+  'PAYTM_ENV',
+  'PAYTM_MERCHANT_ID',
+  'PAYTM_MERCHANT_KEY',
+  'PAYTM_WEBSITE',
+  'PAYTM_INDUSTRY_TYPE',
+  'PAYTM_CHANNEL_ID',
+  'SMTP_HOST',
+  'SMTP_PORT',
+  'SMTP_USER',
+  'SMTP_PASS',
+  'SMTP_FROM',
+];
+const savedGatewayEnv = {};
+for (const key of GATEWAY_AND_SMTP_ENV_VARS) savedGatewayEnv[key] = process.env[key];
+const restoreGatewayEnv = () => {
+  for (const key of GATEWAY_AND_SMTP_ENV_VARS) {
+    if (savedGatewayEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedGatewayEnv[key];
+  }
+};
+const clearEnvVars = (keys) => {
+  for (const key of keys) delete process.env[key];
+};
+const PHONEPE_ENV_VARS = GATEWAY_AND_SMTP_ENV_VARS.filter((key) => key.startsWith('PHONEPE_'));
+const PAYTM_ENV_VARS = GATEWAY_AND_SMTP_ENV_VARS.filter((key) => key.startsWith('PAYTM_'));
+const SMTP_ENV_VARS = GATEWAY_AND_SMTP_ENV_VARS.filter((key) => key.startsWith('SMTP_'));
+
+// Real sandbox credentials present (from backend/.env)? Only then do
+// the conditional create-payment tests at the end run; otherwise they
+// SKIP. Never set real credentials in this file.
+const hasPhonePeKeys = Boolean(
+  process.env.PHONEPE_CLIENT_ID &&
+    process.env.PHONEPE_CLIENT_SECRET &&
+    process.env.PHONEPE_CLIENT_VERSION
+);
+const describeWithPhonePeKeys = hasPhonePeKeys ? describe : describe.skip;
+const hasPaytmKeys = Boolean(process.env.PAYTM_MERCHANT_ID && process.env.PAYTM_MERCHANT_KEY);
+const describeWithPaytmKeys = hasPaytmKeys ? describe : describe.skip;
+
+// Shared plain-object fixture for the pure email renderers (no DB).
+const emailFixture = () => ({
+  user: { name: 'Book Customer', email: 'book-customer@example.com' },
+  booking: {
+    _id: '507f1f77bcf86cd799439011',
+    date: new Date('2026-12-26T00:00:00.000Z'),
+    timeSlot: '19:00',
+    guests: 2,
+    totalAmount: 398,
+    status: 'confirmed',
+  },
+  restaurant: { name: 'Test Bistro', location: 'Testville' },
+  table: { tableNumber: 7, type: 'Indoor' },
+  payment: { amount: 398, gateway: 'phonepe', status: 'captured', refundStatus: 'none' },
+});
+
+// ---------------------------------------------------------------------------
+// (a) Email templates — pure unit tests, no DB, no SMTP.
+// ---------------------------------------------------------------------------
+describe('booking email templates (unit)', () => {
+  test('confirmation render contains restaurant, formatted date, time, guests, amount, gateway and booking id in html and text', () => {
+    const { subject, html, text } = renderBookingConfirmationEmail(emailFixture());
+
+    expect(subject).toMatch(/booking confirmed/i);
+    expect(subject).toContain('Test Bistro');
+    for (const body of [html, text]) {
+      expect(body).toContain('Book Customer');
+      expect(body).toContain('Test Bistro');
+      expect(body).toContain('Testville');
+      // en-IN formatted date (26 Dec 2026 is a Saturday).
+      expect(body).toContain('Sat, 26 Dec 2026');
+      expect(body).toContain('19:00');
+      expect(body).toContain('Guests');
+      expect(body).toContain('Table 7');
+      expect(body).toContain('Rs 398');
+      expect(body).toContain('PhonePe');
+      expect(body).toContain('507f1f77bcf86cd799439011');
+    }
+  });
+
+  test('confirmation render escapes HTML in interpolated strings', () => {
+    const fixture = emailFixture();
+    fixture.restaurant = {
+      name: '<script>alert(1)</script> Bistro',
+      location: 'Testville <b>North</b>',
+    };
+    fixture.user = { name: '<b>Evil</b>', email: 'evil@example.com' };
+
+    const { html, text } = renderBookingConfirmationEmail(fixture);
+    expect(html).not.toContain('<script>alert(1)</script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt; Bistro');
+    expect(html).not.toContain('<b>Evil</b>');
+    expect(html).toContain('&lt;b&gt;Evil&lt;/b&gt;');
+    // The plain-text version mirrors the content unescaped.
+    expect(text).toContain('<script>alert(1)</script> Bistro');
+  });
+
+  test('cancellation render refund line follows the payment state', () => {
+    // Refund already initiated -> "Refund initiated ..." in both bodies.
+    const initiated = emailFixture();
+    initiated.payment = {
+      amount: 398,
+      gateway: 'paytm',
+      status: 'refund_initiated',
+      refundStatus: 'initiated',
+    };
+    const initiatedMail = renderBookingCancellationEmail(initiated);
+    expect(initiatedMail.subject).toMatch(/booking cancelled/i);
+    for (const body of [initiatedMail.html, initiatedMail.text]) {
+      expect(body).toContain('Test Bistro');
+      expect(body).toContain('Rs 398');
+      expect(body).toContain('Paytm');
+      expect(body).toMatch(/Refund initiated to your original payment method/);
+    }
+
+    // Refund processed also reports the refund.
+    const processed = emailFixture();
+    processed.payment = {
+      amount: 398,
+      gateway: 'razorpay',
+      status: 'refunded',
+      refundStatus: 'processed',
+    };
+    expect(renderBookingCancellationEmail(processed).text).toMatch(
+      /Refund initiated to your original payment method/
+    );
+
+    // Captured but no refund state yet -> refund will be processed.
+    const captured = emailFixture();
+    const capturedMail = renderBookingCancellationEmail(captured);
+    for (const body of [capturedMail.html, capturedMail.text]) {
+      expect(body).toMatch(/refund will be processed to your original payment method/i);
+      expect(body).not.toMatch(/Refund initiated/);
+    }
+
+    // No payment -> no refund line at all.
+    const unpaid = emailFixture();
+    unpaid.payment = null;
+    const unpaidMail = renderBookingCancellationEmail(unpaid);
+    for (const body of [unpaidMail.html, unpaidMail.text]) {
+      expect(body).not.toMatch(/refund/i);
+    }
+
+    // A payment that never captured -> still no refund line.
+    const failed = emailFixture();
+    failed.payment = { amount: 398, gateway: 'phonepe', status: 'failed', refundStatus: 'none' };
+    expect(renderBookingCancellationEmail(failed).text).not.toMatch(/refund/i);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (b) Confirmation email without SMTP: send fails safe and the atomic
+// claim is RELEASED, so the email can still go out once SMTP is set.
+// ---------------------------------------------------------------------------
+describe('sendBookingConfirmationEmail (no SMTP configured)', () => {
+  test('returns false and leaves confirmationEmailSentAt null (claim released)', async () => {
+    const { customer, restaurant, table } = await createBookingFixture();
+    const booking = await Booking.create({
+      user: customer._id,
+      restaurant: restaurant._id,
+      table: table._id,
+      date: new Date('2027-03-15T00:00:00.000Z'),
+      timeSlot: '19:00',
+      guests: 2,
+      status: 'confirmed',
+      totalAmount: 398,
+      paymentStatus: 'paid',
+    });
+    expect(booking.confirmationEmailSentAt).toBeNull();
+
+    clearEnvVars(SMTP_ENV_VARS);
+    try {
+      const sent = await sendBookingConfirmationEmail(booking._id);
+      expect(sent).toBe(false);
+
+      // The claim must have been released — not stamped as sent.
+      const reloaded = await Booking.findById(booking._id);
+      expect(reloaded.confirmationEmailSentAt).toBeNull();
+
+      // A second attempt behaves the same (never throws, never stamps).
+      const sentAgain = await sendBookingConfirmationEmail(booking._id);
+      expect(sentAgain).toBe(false);
+      const reloadedAgain = await Booking.findById(booking._id);
+      expect(reloadedAgain.confirmationEmailSentAt).toBeNull();
+    } finally {
+      restoreGatewayEnv();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (c) Unconfigured PhonePe / Paytm -> 503 and no Payment is created.
+// ---------------------------------------------------------------------------
+describe('POST /api/payments/phonepe/create + /paytm/create (not configured)', () => {
+  test('phonepe create without credentials -> 503 and no Payment is created', async () => {
+    const { customerToken, restaurant, table } = await createBookingFixture();
+    const created = await bookTable(customerToken, restaurant, table, 2);
+    expect(created.status).toBe(201);
+    const bookingId = created.body.booking._id;
+
+    clearEnvVars(PHONEPE_ENV_VARS);
+    try {
+      const res = await request(app)
+        .post('/api/payments/phonepe/create')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({ bookingId });
+      expect(res.status).toBe(503);
+      expect(res.body.message).toMatch(/not configured/i);
+      expect(await Payment.countDocuments({ booking: bookingId })).toBe(0);
+
+      const booking = await Booking.findById(bookingId);
+      expect(booking.status).toBe('pending_payment');
+    } finally {
+      restoreGatewayEnv();
+    }
+  });
+
+  test('paytm create without credentials -> 503 and no Payment is created', async () => {
+    const { customerToken, restaurant, table } = await createBookingFixture();
+    const created = await bookTable(customerToken, restaurant, table, 2);
+    expect(created.status).toBe(201);
+    const bookingId = created.body.booking._id;
+
+    clearEnvVars(PAYTM_ENV_VARS);
+    try {
+      const res = await request(app)
+        .post('/api/payments/paytm/create')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({ bookingId });
+      expect(res.status).toBe(503);
+      expect(res.body.message).toMatch(/not configured/i);
+      expect(await Payment.countDocuments({ booking: bookingId })).toBe(0);
+
+      const booking = await Booking.findById(bookingId);
+      expect(booking.status).toBe('pending_payment');
+    } finally {
+      restoreGatewayEnv();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (d) Callback safety: garbage / invalid-signature callbacks confirm
+// NOTHING. The response may be a 400 or a redirect back to the
+// frontend (3xx) — the invariant under test is that the booking stays
+// pending_payment and no payment becomes captured.
+// ---------------------------------------------------------------------------
+describe('POST /api/payments/phonepe/callback + /paytm/callback (garbage data)', () => {
+  test('phonepe callback with invalid authorization confirms nothing', async () => {
+    const { customer, customerToken, restaurant, table } = await createBookingFixture();
+    const created = await bookTable(customerToken, restaurant, table, 2);
+    expect(created.status).toBe(201);
+    const bookingId = created.body.booking._id;
+    await Payment.create({
+      booking: bookingId,
+      user: customer._id,
+      gateway: 'phonepe',
+      amount: created.body.booking.totalAmount,
+      status: 'created',
+      phonepeMerchantTransactionId: 'test-only-fake-phonepe-txn',
+    });
+
+    // Fake callback credentials configured, so the handler reaches the
+    // authorization check — and the garbage header must fail it.
+    process.env.PHONEPE_CALLBACK_USERNAME = 'test-only-fake-callback-user';
+    process.env.PHONEPE_CALLBACK_PASSWORD = 'test-only-fake-callback-password';
+    try {
+      const res = await request(app)
+        .post('/api/payments/phonepe/callback')
+        .set('Authorization', 'garbage-not-a-valid-hash')
+        .send({
+          event: 'checkout.order.completed',
+          payload: {
+            merchantOrderId: 'test-only-fake-phonepe-txn',
+            bookingId,
+            state: 'COMPLETED',
+          },
+        });
+      expect(res.status === 400 || (res.status >= 300 && res.status < 400)).toBe(true);
+
+      const booking = await Booking.findById(bookingId);
+      expect(booking.status).toBe('pending_payment');
+      expect(booking.paymentStatus).toBe('unpaid');
+      expect(await Payment.countDocuments({ booking: bookingId, status: 'captured' })).toBe(0);
+    } finally {
+      restoreGatewayEnv();
+    }
+  });
+
+  test('paytm callback with invalid checksum confirms nothing', async () => {
+    const { customer, customerToken, restaurant, table } = await createBookingFixture();
+    const created = await bookTable(customerToken, restaurant, table, 2);
+    expect(created.status).toBe(201);
+    const bookingId = created.body.booking._id;
+    await Payment.create({
+      booking: bookingId,
+      user: customer._id,
+      gateway: 'paytm',
+      amount: created.body.booking.totalAmount,
+      status: 'created',
+      paytmOrderId: 'test-only-fake-paytm-order',
+    });
+
+    // Fake merchant credentials configured, so the handler reaches the
+    // checksum check — and the garbage checksum must fail it. The key
+    // is exactly 16 chars, as Paytm merchant keys are (AES-128).
+    process.env.PAYTM_MERCHANT_ID = 'test-only-fake-paytm-mid';
+    process.env.PAYTM_MERCHANT_KEY = 'test-only-fake16';
+    try {
+      const res = await request(app)
+        .post('/api/payments/paytm/callback')
+        .type('form')
+        .send({
+          ORDERID: 'test-only-fake-paytm-order',
+          TXNID: 'test-only-fake-paytm-txn',
+          STATUS: 'TXN_SUCCESS',
+          TXNAMOUNT: String(created.body.booking.totalAmount),
+          CHECKSUMHASH: 'garbage-not-a-valid-checksum',
+        });
+      expect(res.status === 400 || (res.status >= 300 && res.status < 400)).toBe(true);
+
+      const booking = await Booking.findById(bookingId);
+      expect(booking.status).toBe('pending_payment');
+      expect(booking.paymentStatus).toBe('unpaid');
+      expect(await Payment.countDocuments({ booking: bookingId, status: 'captured' })).toBe(0);
+    } finally {
+      restoreGatewayEnv();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (e) Payment.gateway is persisted; the default is razorpay (records
+// created before PhonePe/Paytm existed read correctly).
+// ---------------------------------------------------------------------------
+describe('Payment.gateway persistence', () => {
+  test('gateway phonepe/paytm/razorpay stores the value; default is razorpay', async () => {
+    const { customer, restaurant, table } = await createBookingFixture();
+    const booking = await Booking.create({
+      user: customer._id,
+      restaurant: restaurant._id,
+      table: table._id,
+      date: new Date('2027-03-15T00:00:00.000Z'),
+      timeSlot: '19:00',
+      guests: 2,
+      status: 'pending_payment',
+      totalAmount: 398,
+      paymentStatus: 'unpaid',
+    });
+
+    for (const gateway of ['phonepe', 'paytm', 'razorpay']) {
+      const payment = await Payment.create({
+        booking: booking._id,
+        user: customer._id,
+        gateway,
+        amount: 398,
+        status: 'created',
+      });
+      const reloaded = await Payment.findById(payment._id);
+      expect(reloaded.gateway).toBe(gateway);
+    }
+
+    const defaulted = await Payment.create({
+      booking: booking._id,
+      user: customer._id,
+      amount: 398,
+      status: 'created',
+    });
+    const reloadedDefault = await Payment.findById(defaulted._id);
+    expect(reloadedDefault.gateway).toBe('razorpay');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (f) Admin test-email: admin-only, and 503 (never fake success) when
+// SMTP is not configured.
+// ---------------------------------------------------------------------------
+describe('POST /api/admin/test-email', () => {
+  test('no token -> 401, customer -> 403, admin with SMTP unset -> 503', async () => {
+    const admin = await User.create({
+      name: 'Test Admin',
+      email: 'test-admin@example.com',
+      password: 'Admin@1234',
+      role: 'admin',
+    });
+    const customer = await User.create({
+      name: 'Test Customer',
+      email: 'test-customer@example.com',
+      password: 'Customer@1234',
+      role: 'customer',
+    });
+
+    const noToken = await request(app).post('/api/admin/test-email').send({});
+    expect(noToken.status).toBe(401);
+
+    const asCustomer = await request(app)
+      .post('/api/admin/test-email')
+      .set('Authorization', `Bearer ${signToken(customer)}`)
+      .send({});
+    expect(asCustomer.status).toBe(403);
+
+    clearEnvVars(SMTP_ENV_VARS);
+    try {
+      const asAdmin = await request(app)
+        .post('/api/admin/test-email')
+        .set('Authorization', `Bearer ${signToken(admin)}`)
+        .send({});
+      expect(asAdmin.status).toBe(503);
+      expect(asAdmin.body.success).toBe(false);
+      expect(asAdmin.body.message).toMatch(/SMTP is not configured/);
+    } finally {
+      restoreGatewayEnv();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (g) Checksum / signature helpers — pure unit tests with locally
+// computed vectors (backend/config/phonepe.js, backend/config/paytm.js).
+// ---------------------------------------------------------------------------
+describe('PhonePe callback authorization (unit)', () => {
+  test('valid SHA256(username:password) -> true; tampered / wrong / empty -> false', () => {
+    const username = 'test-only-fake-callback-user';
+    const password = 'test-only-fake-callback-password';
+    // Locally computed vector, independent of the helper under test.
+    const expected = crypto
+      .createHash('sha256')
+      .update(`${username}:${password}`, 'utf8')
+      .digest('hex');
+
+    expect(computeCallbackAuthorization(username, password)).toBe(expected);
+    expect(verifyCallbackAuthorization(expected, username, password)).toBe(true);
+
+    // Tampered hash (last hex digit flipped).
+    const tampered = expected.slice(0, -1) + (expected.slice(-1) === 'a' ? 'b' : 'a');
+    expect(verifyCallbackAuthorization(tampered, username, password)).toBe(false);
+    // Right hash, wrong credentials.
+    expect(verifyCallbackAuthorization(expected, username, 'wrong-password')).toBe(false);
+    expect(verifyCallbackAuthorization(expected, 'wrong-user', password)).toBe(false);
+    // Empty / malformed inputs never throw, just fail.
+    expect(verifyCallbackAuthorization('', username, password)).toBe(false);
+    expect(verifyCallbackAuthorization(null, username, password)).toBe(false);
+    expect(verifyCallbackAuthorization(expected, '', password)).toBe(false);
+    expect(computeCallbackAuthorization('', password)).toBe('');
+    expect(computeCallbackAuthorization(username, null)).toBe('');
+  });
+});
+
+describe('Paytm checksum (unit)', () => {
+  test('generated checksum verifies; tampered params / wrong key / garbage -> false', () => {
+    // Exactly 16 chars, as Paytm merchant keys are (AES-128). Fake,
+    // test-only — never a real merchant key.
+    const merchantKey = 'test-only-fake16';
+    const params = {
+      ORDERID: 'test-only-fake-paytm-order',
+      TXNID: 'test-only-fake-paytm-txn',
+      STATUS: 'TXN_SUCCESS',
+      TXNAMOUNT: '398',
+    };
+
+    const checksum = generateChecksum(params, merchantKey);
+    expect(typeof checksum).toBe('string');
+    expect(checksum.length).toBeGreaterThan(0);
+    expect(verifyChecksum(params, merchantKey, checksum)).toBe(true);
+    // CHECKSUMHASH in the params object is excluded from verification,
+    // exactly as the callback handler passes the received params.
+    expect(verifyChecksum({ ...params, CHECKSUMHASH: checksum }, merchantKey, checksum)).toBe(
+      true
+    );
+
+    // Tampered amount does not verify against the original checksum.
+    expect(verifyChecksum({ ...params, TXNAMOUNT: '1' }, merchantKey, checksum)).toBe(false);
+    // Right checksum, wrong (also 16-char) key.
+    expect(verifyChecksum(params, 'wrong-key-fake16', checksum)).toBe(false);
+    // Garbage / empty checksums never throw, just fail.
+    expect(verifyChecksum(params, merchantKey, 'garbage-not-a-checksum')).toBe(false);
+    expect(verifyChecksum(params, merchantKey, '')).toBe(false);
+    expect(verifyChecksum(params, merchantKey, null)).toBe(false);
+    expect(generateChecksum(params, '')).toBeNull();
+
+    // JSON-string form (the JSON APIs sign the exact body string).
+    const bodyString = JSON.stringify({ body: { orderId: 'test-only-fake-paytm-order' } });
+    const jsonChecksum = generateChecksum(bodyString, merchantKey);
+    expect(verifyChecksum(bodyString, merchantKey, jsonChecksum)).toBe(true);
+    expect(verifyChecksum(`${bodyString} `, merchantKey, jsonChecksum)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// (h) Conditional sandbox tests: run only with real sandbox/test
+// credentials in backend/.env, skip otherwise — same pattern as the
+// Razorpay conditional test above. Minimal: creating a payment attempt
+// returns a redirect URL to the gateway's hosted page.
+// ---------------------------------------------------------------------------
+describeWithPhonePeKeys('POST /api/payments/phonepe/create (real sandbox credentials)', () => {
+  test('phonepe create with sandbox credentials -> redirectUrl', async () => {
+    const { customerToken, restaurant, table } = await createBookingFixture();
+    const created = await bookTable(customerToken, restaurant, table, 2);
+    expect(created.status).toBe(201);
+    const bookingId = created.body.booking._id;
+
+    const res = await request(app)
+      .post('/api/payments/phonepe/create')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ bookingId });
+    expect([200, 201]).toContain(res.status);
+    expect(res.body.redirectUrl || res.body.txnUrl || res.body.url).toBeTruthy();
+
+    const saved = await Payment.findOne({ booking: bookingId });
+    expect(saved).toBeTruthy();
+    expect(saved.gateway).toBe('phonepe');
+  });
+});
+
+describeWithPaytmKeys('POST /api/payments/paytm/create (real staging credentials)', () => {
+  test('paytm create with staging credentials -> redirectUrl/txnUrl', async () => {
+    const { customerToken, restaurant, table } = await createBookingFixture();
+    const created = await bookTable(customerToken, restaurant, table, 2);
+    expect(created.status).toBe(201);
+    const bookingId = created.body.booking._id;
+
+    const res = await request(app)
+      .post('/api/payments/paytm/create')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ bookingId });
+    expect([200, 201]).toContain(res.status);
+    expect(res.body.redirectUrl || res.body.txnUrl || res.body.url).toBeTruthy();
+
+    const saved = await Payment.findOne({ booking: bookingId });
+    expect(saved).toBeTruthy();
+    expect(saved.gateway).toBe('paytm');
   });
 });

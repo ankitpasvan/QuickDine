@@ -28,7 +28,9 @@ const getTransporter = () => {
 
 // Send one email. Never throws: on missing config or a send failure it
 // logs and returns false, so a notification email can never break a request.
-const sendEmail = async ({ to, subject, text }) => {
+// `html` is optional — when given, the mail is multipart (html + text
+// fallback); plain-text notification copies pass text only.
+const sendEmail = async ({ to, subject, text, html }) => {
   if (!to) return false;
   const transporter = getTransporter();
   if (!transporter) {
@@ -41,6 +43,7 @@ const sendEmail = async ({ to, subject, text }) => {
       to,
       subject,
       text,
+      ...(html ? { html } : {}),
     });
     return true;
   } catch (err) {
@@ -49,4 +52,4 @@ const sendEmail = async ({ to, subject, text }) => {
   }
 };
 
-module.exports = { sendEmail };
+module.exports = { sendEmail, isEmailConfigured };
