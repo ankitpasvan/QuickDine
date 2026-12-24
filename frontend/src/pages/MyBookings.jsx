@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { bookingApi, paymentApi, waitlistApi, reviewApi, apiErrorMessage } from '../services/api'
-import { startGatewayPayment } from '../utils/gatewayPayment'
-import GatewaySelector from '../components/GatewaySelector.jsx'
+import { startBookingPayment } from '../utils/razorpay'
 import { useAuth } from '../context/AuthContext.jsx'
 import { toList } from './Home.jsx'
 
@@ -55,22 +54,6 @@ function paymentStatusLabel(status, bookingStatus) {
   }
 }
 
-// Display name for a payment's gateway field ('razorpay'|'phonepe'|'paytm').
-function gatewayLabel(gateway) {
-  switch (String(gateway || '').toLowerCase()) {
-    case 'razorpay':
-      return 'Razorpay'
-    case 'phonepe':
-      return 'PhonePe'
-    case 'paytm':
-      return 'Paytm'
-    default: {
-      const raw = String(gateway || '')
-      return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : ''
-    }
-  }
-}
-
 function paymentBadgeClass(status) {
   switch (status) {
     case 'paid':
@@ -97,12 +80,8 @@ export default function MyBookings() {
   const [paying, setPaying] = useState(null)
   const [payStep, setPayStep] = useState('')
   // Inline result card for the last payment attempt: { kind, message }.
-  // kind 'success' is only ever set after Razorpay verify succeeds, or
-  // after a PhonePe/Paytm return where the re-fetched booking is confirmed.
+  // kind 'success' is only ever set after Razorpay verify succeeds.
   const [payResult, setPayResult] = useState(null)
-  // Selected payment gateway per booking, keyed by booking id.
-  // Bookings with no entry default to 'razorpay'.
-  const [gateways, setGateways] = useState({})
 
   const loadPayments = async (bookingList) => {
     // One call for all of the user's payments; match each payment to its
@@ -138,8 +117,7 @@ export default function MyBookings() {
     }
   }
 
-  // Returns the freshly fetched booking list (null if the fetch failed)
-  // so the gateway-return check can judge success from server state.
+  // Returns the freshly fetched booking list (null if the fetch failed).
   const load = async () => {
     setLoading(true)
     setError('')
@@ -171,53 +149,8 @@ export default function MyBookings() {
     return list
   }
 
-  // Return from a redirect gateway (PhonePe/Paytm):
-  // /my-bookings?payment=success|failed|pending&gateway=phonepe|paytm&bookingId=<id>
-  // The query params alone NEVER prove payment — ask the backend status
-  // endpoint, re-fetch bookings + payments, and show success only if the
-  // re-fetched booking is actually 'confirmed'.
-  const loadWithGatewayReturn = async () => {
-    const params = new URLSearchParams(window.location.search)
-    const gateway = params.get('gateway')
-    const bookingId = params.get('bookingId')
-    if ((gateway !== 'phonepe' && gateway !== 'paytm') || !bookingId) {
-      await load()
-      return
-    }
-    // Clear the params up front so a refresh never re-triggers this check.
-    window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`)
-    let statusCheckFailed = false
-    try {
-      if (gateway === 'phonepe') await paymentApi.phonePeStatus(bookingId)
-      else await paymentApi.paytmStatus(bookingId)
-    } catch {
-      statusCheckFailed = true
-    }
-    const list = await load()
-    const booking = Array.isArray(list)
-      ? list.find((b) => String(b._id || b.id) === String(bookingId))
-      : null
-    if (booking?.status === 'confirmed') {
-      setPayResult({
-        kind: 'success',
-        message: 'Payment verified — your table is confirmed.',
-      })
-    } else if (statusCheckFailed || !booking) {
-      setPayResult({
-        kind: 'pending',
-        message:
-          'We could not verify your payment yet — please check your booking status below before paying again. If the payment went through, it will reflect here shortly; your booking stays reserved until expiry.',
-      })
-    } else {
-      setPayResult({
-        kind: 'failed',
-        message: `Payment via ${gatewayLabel(gateway)} not completed — your booking is still reserved until expiry; you can retry payment below.`,
-      })
-    }
-  }
-
   useEffect(() => {
-    loadWithGatewayReturn()
+    load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -259,26 +192,20 @@ export default function MyBookings() {
     }
   }
 
-  // Pay with the gateway selected for this booking. Razorpay:
-  // create-order -> Checkout -> verify -> refresh; the booking is shown
-  // as confirmed only after verify succeeds and the refreshed list comes
-  // back from the server. PhonePe/Paytm redirect away and confirm via
-  // the backend status check when the browser returns here.
+  // Pay with Razorpay: create-order -> Checkout -> verify -> refresh.
+  // The booking is shown as confirmed only after verify succeeds and
+  // the refreshed list comes back from the server.
   const onPay = async (booking) => {
     const id = booking._id || booking.id
-    const gateway = gateways[String(id)] || 'razorpay'
     setPaying(id)
     setPayStep('Creating your payment order…')
     setPayResult(null)
     setNotice('')
     setError('')
-    await startGatewayPayment({
-      gateway,
+    await startBookingPayment({
       bookingId: id,
       user,
       onOrderCreated: () => setPayStep('Opening secure checkout…'),
-      onRedirecting: () =>
-        setPayStep(`Redirecting to ${gateway === 'phonepe' ? 'PhonePe' : 'Paytm'}…`),
       onVerified: async () => {
         setPayStep('')
         setPaying(null)
@@ -363,10 +290,6 @@ export default function MyBookings() {
             (b.status === 'pending_payment' ||
               (b.status === 'confirmed' && (payStatus === 'unpaid' || payStatus === 'failed' || !payStatus)))
           const isPayingThis = paying === id
-          const selectedGateway = gateways[String(id)] || 'razorpay'
-          const captured =
-            paid ||
-            ['captured', 'paid', 'success'].includes(String(payment?.status || '').toLowerCase())
           return (
             <article key={id} className="card list-item">
               <div>
@@ -386,22 +309,12 @@ export default function MyBookings() {
                     {paymentStatusLabel(payStatus, b.status)}
                     {payment?.method ? ` · ${payment.method}` : ''}
                   </span>
-                  {captured && payment?.gateway && (
-                    <span className="gateway-paid-via"> · Paid via {gatewayLabel(payment.gateway)}</span>
-                  )}
                   {b.status === 'pending_payment' && b.paymentExpiresAt && (
                     <span className="muted"> · Pay before {formatDateTime(b.paymentExpiresAt)}</span>
                   )}
                 </p>
                 {canPay && (
                   <div style={{ marginTop: 12, maxWidth: 420 }}>
-                    <GatewaySelector
-                      value={selectedGateway}
-                      onChange={(gateway) =>
-                        setGateways((prev) => ({ ...prev, [String(id)]: gateway }))
-                      }
-                      disabled={isPayingThis}
-                    />
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"

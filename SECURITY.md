@@ -266,6 +266,32 @@ No payment is ever marked paid on the word of the frontend alone.
   `server.js` every 5 minutes inside the listen callback (with
   `.unref()`), so an unpaid booking cannot be paid after its window.
 
+### Confirmation email + refund retry (Razorpay-only rules)
+
+Setup: `PAYMENTS_SETUP.md`.
+
+- **Secrets are env-only.** Razorpay keys and SMTP credentials live
+  in `backend/.env` / deployment env only — never in the frontend,
+  never in chat, never in Git. The frontend receives only the public
+  Razorpay key id needed to open Checkout.
+- **Confirm + email are idempotent.** Confirming an already-confirmed
+  booking is a no-op, and the HTML confirmation/cancellation email is
+  claimed atomically (`confirmationEmailSentAt` /
+  `cancellationEmailSentAt`: null → now) so duplicate verify/webhook
+  deliveries can never send it twice. If SMTP is unconfigured the
+  claim is released, so the email can still go out once SMTP is set —
+  it is never faked as sent.
+- **Failed cancellation refunds stay retryable.** If a cancellation
+  refund cannot be initiated (Razorpay unconfigured or API error),
+  the payment stays `captured` with `refundStatus: 'failed'` for an
+  admin retry — it is never silently closed while money is owed.
+- **Refunds and the SMTP test are admin-only.**
+  `POST /api/payments/:id/refund` and `POST /api/admin/test-email`
+  both require auth + `authorize('admin')`.
+- **Unconfigured Razorpay = 503, never fake success.** Until the keys
+  are set, create-order/verify/refund answer 503 and create no
+  Payment; there is no mock/simulated success path.
+
 ### Known design choices (not vulnerabilities)
 
 - Booking-less reviews are allowed by design: a user may review a restaurant without a booking (the seed sample reviews and the detail page depend on it). One review per user per restaurant is still enforced (unique index on `{ user, restaurant }`), plus one review per booking when a `bookingId` is supplied.

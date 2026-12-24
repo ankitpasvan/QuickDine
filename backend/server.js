@@ -53,12 +53,6 @@ app.use('/api/payments/webhook', express.raw({ type: 'application/json' }));
 // through Multer, not JSON).
 app.use(express.json({ limit: '100kb' }));
 
-// PhonePe / Paytm callbacks arrive as application/x-www-form-urlencoded
-// POSTs (the gateway posts the result back). Parse those too — the
-// Razorpay webhook above is unaffected (raw parser already claimed
-// application/json for that path).
-app.use(express.urlencoded({ extended: false, limit: '100kb' }));
-
 // Rate limiting: a generous general limiter, plus a stricter one on
 // /api/auth/* (login/register) to slow credential stuffing. Limits are
 // per IP per 15 minutes; a 429 tells the client to back off.

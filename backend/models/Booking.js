@@ -31,7 +31,7 @@ const bookingSchema = new mongoose.Schema(
     },
     // Email idempotency stamps (utils/bookingEmail.js): set atomically
     // when the HTML confirmation / cancellation email is claimed, so
-    // duplicate gateway callbacks can never send the email twice.
+    // duplicate verify/webhook deliveries can never send it twice.
     // Null = not sent yet.
     confirmationEmailSentAt: { type: Date, default: null },
     cancellationEmailSentAt: { type: Date, default: null },

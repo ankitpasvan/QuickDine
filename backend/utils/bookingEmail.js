@@ -3,7 +3,7 @@
 //
 // Idempotency: send* atomically claims the booking's
 // confirmationEmailSentAt / cancellationEmailSentAt stamp (null -> now)
-// before sending, so duplicate gateway callbacks / webhook deliveries
+// before sending, so duplicate verify / webhook deliveries
 // can never send the same email twice. If the send does not happen
 // (SMTP unconfigured, send failure, missing user email) the claim is
 // RELEASED (stamp back to null) so the email can still go out once
@@ -19,12 +19,6 @@ const Restaurant = require('../models/Restaurant');
 const Table = require('../models/Table');
 const Payment = require('../models/Payment');
 const { sendEmail } = require('./email');
-
-const GATEWAY_LABELS = {
-  razorpay: 'Razorpay',
-  phonepe: 'PhonePe',
-  paytm: 'Paytm',
-};
 
 // Escape every interpolated string before it lands in HTML — restaurant
 // names, user names etc. are user-controlled data.
@@ -70,11 +64,6 @@ const formatAmount = (amount) => {
   return `Rs ${value.toLocaleString('en-IN')}`;
 };
 
-const gatewayLabel = (payment) => {
-  if (!payment || !payment.gateway) return '';
-  return GATEWAY_LABELS[payment.gateway] || String(payment.gateway);
-};
-
 // Build the shared detail rows ([label, value] pairs, plain strings) for
 // both emails. Rows with no known value are omitted.
 const buildDetailRows = ({ booking, restaurant, table, payment }) => {
@@ -108,8 +97,12 @@ const buildDetailRows = ({ booking, restaurant, table, payment }) => {
   if (formattedAmount) {
     rows.push([payment ? 'Amount paid' : 'Booking amount', formattedAmount]);
   }
-  const gateway = gatewayLabel(payment);
-  if (gateway) rows.push(['Paid via', gateway]);
+  if (
+    payment &&
+    ['captured', 'paid', 'refund_initiated', 'refunded'].includes(payment.status)
+  ) {
+    rows.push(['Paid via', 'Razorpay']);
+  }
 
   if (booking && booking._id) rows.push(['Booking ID', String(booking._id)]);
 
@@ -316,7 +309,7 @@ const sendBookingEmail = async (bookingId, stampField, render) => {
         return false;
       }
 
-      // The captured payment carries the amount + gateway shown in the
+      // The captured payment carries the amount shown in the
       // email (refund states included for cancellations); fall back to
       // the latest attempt when nothing captured.
       let payment = await Payment.findOne({

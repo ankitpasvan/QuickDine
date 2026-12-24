@@ -1,6 +1,5 @@
 // Payment routes — thin: URLs + middleware only,
-// logic lives in controllers/paymentController.js (Razorpay),
-// controllers/phonepeController.js and controllers/paytmController.js.
+// logic lives in controllers/paymentController.js (Razorpay).
 const express = require('express');
 const { auth, authorize } = require('../middleware/auth');
 const {
@@ -11,16 +10,6 @@ const {
   getMyPayments,
   getPaymentsForBooking,
 } = require('../controllers/paymentController');
-const {
-  createPhonePePayment,
-  phonePeCallback,
-  phonePeStatus,
-} = require('../controllers/phonepeController');
-const {
-  createPaytmPayment,
-  paytmCallback,
-  paytmStatus,
-} = require('../controllers/paytmController');
 
 const router = express.Router();
 
@@ -37,43 +26,7 @@ router.post('/verify', auth, verifyPayment);
 // express.json()). Do NOT add auth here: Razorpay has no JWT.
 router.post('/webhook', webhookHandler);
 
-// --- PhonePe (PG v2 Standard Checkout, redirect flow) --------------------
-// POST /api/payments/phonepe/create — the booking's customer. Body:
-// { bookingId } only. Returns { redirectUrl } to send the browser to
-// PhonePe. 503 while PhonePe credentials are not configured.
-router.post('/phonepe/create', auth, createPhonePePayment);
-
-// GET+POST /api/payments/phonepe/callback — PUBLIC, no auth. POST is
-// PhonePe's server-to-server webhook (SHA Authorization header verified
-// in the controller); GET is the browser returning from PhonePe checkout
-// (proves nothing by itself — controller status-checks, then redirects
-// to the frontend). Do NOT add auth: PhonePe has no JWT.
-router.get('/phonepe/callback', phonePeCallback);
-router.post('/phonepe/callback', phonePeCallback);
-
-// GET /api/payments/phonepe/status/:bookingId — booking owner. Server-to-
-// server status check; confirms the booking if PhonePe reports paid.
-router.get('/phonepe/status/:bookingId', auth, phonePeStatus);
-
-// --- Paytm (redirect flow) ------------------------------------------------
-// POST /api/payments/paytm/create — the booking's customer. Body:
-// { bookingId } only. Returns { txnUrl, formParams } — the frontend
-// auto-submits a form POST to txnUrl. 503 while Paytm credentials are
-// not configured.
-router.post('/paytm/create', auth, createPaytmPayment);
-
-// POST /api/payments/paytm/callback — PUBLIC, no auth. Paytm posts the
-// result back through the browser (form-encoded, CHECKSUMHASH verified
-// in the controller), which then redirects to the frontend. Do NOT add
-// auth: Paytm has no JWT.
-router.post('/paytm/callback', paytmCallback);
-
-// GET /api/payments/paytm/status/:bookingId — booking owner. Server-to-
-// server status check; confirms the booking if Paytm reports paid.
-router.get('/paytm/status/:bookingId', auth, paytmStatus);
-
 // POST /api/payments/:id/refund — admin only. Body: { amount? } (rupees, optional = full refund).
-// Dispatches to the gateway the payment was made through.
 router.post('/:id/refund', auth, authorize('admin'), refundPayment);
 
 // GET /api/payments/my — the signed-in user's payments.

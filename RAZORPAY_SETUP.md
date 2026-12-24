@@ -1,3 +1,7 @@
+> **Start with `PAYMENTS_SETUP.md`** — it is the current guide for
+> Razorpay payments and the booking confirmation email (SMTP). This
+> file remains as the Razorpay deep dive.
+
 # Razorpay Setup — QuickDine Payments
 
 Payments in QuickDine run on **Razorpay (real gateway)**. There is **no mock

@@ -65,22 +65,6 @@ export const paymentApi = {
   verify: (payload) => api.post('/payments/verify', payload),
   my: () => api.get('/payments/my'),
   forBooking: (bookingId) => api.get(`/payments/booking/${bookingId}`),
-  // PhonePe redirect gateway. POST returns
-  // { success, gateway:'phonepe', redirectUrl, bookingId, paymentId, amount, merchantTransactionId }.
-  // Returns 503 while PhonePe is not configured on the backend.
-  createPhonePeOrder: (bookingId) => api.post('/payments/phonepe/create', { bookingId }),
-  // After returning from PhonePe, confirm the real status here — the
-  // ?payment= query param alone never proves payment.
-  // Returns { success, status:'confirmed'|'pending'|'failed', booking, payment }.
-  phonePeStatus: (bookingId) => api.get(`/payments/phonepe/status/${bookingId}`),
-  // Paytm redirect gateway. POST returns
-  // { success, gateway:'paytm', txnUrl, formParams:{mid, orderId, txnToken}, bookingId, paymentId, amount, orderId }.
-  // Returns 503 while Paytm is not configured on the backend.
-  createPaytmOrder: (bookingId) => api.post('/payments/paytm/create', { bookingId }),
-  // After returning from Paytm, confirm the real status here — the
-  // ?payment= query param alone never proves payment.
-  // Returns { success, status:'confirmed'|'pending'|'failed', booking, payment }.
-  paytmStatus: (bookingId) => api.get(`/payments/paytm/status/${bookingId}`),
 }
 
 export const waitlistApi = {
