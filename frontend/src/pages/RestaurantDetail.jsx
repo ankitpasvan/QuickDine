@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { restaurantApi, bookingApi, menuApi, reviewApi, waitlistApi, apiErrorMessage } from '../services/api'
-import { startBookingPayment } from '../utils/razorpay'
+import { startGatewayPayment } from '../utils/gatewayPayment'
+import GatewaySelector from '../components/GatewaySelector.jsx'
 import { TIME_SLOTS, toList, formatSlot } from './Home.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 
@@ -31,6 +32,7 @@ export default function RestaurantDetail() {
   const [paying, setPaying] = useState(false)
   const [payStep, setPayStep] = useState('')
   const [payResult, setPayResult] = useState(null)
+  const [gateway, setGateway] = useState('razorpay')
 
   const [menu, setMenu] = useState([])
   const [reviews, setReviews] = useState([])
@@ -153,8 +155,10 @@ export default function RestaurantDetail() {
     }
   }
 
-  // Pay for the just-created booking: create-order -> Checkout -> verify.
-  // Only a successful verify shows the booking as confirmed.
+  // Pay for the just-created booking with the selected gateway.
+  // Razorpay: create-order -> Checkout -> verify; only a successful
+  // verify shows the booking as confirmed. PhonePe/Paytm redirect away
+  // and confirm via the backend after returning to My Bookings.
   const onPayPending = async () => {
     const bookingId = pendingBooking?._id || pendingBooking?.id
     if (!bookingId) return
@@ -162,10 +166,13 @@ export default function RestaurantDetail() {
     setPayStep('Creating your payment order…')
     setPayResult(null)
     setBookError('')
-    await startBookingPayment({
+    await startGatewayPayment({
+      gateway,
       bookingId,
       user,
       onOrderCreated: () => setPayStep('Opening secure checkout…'),
+      onRedirecting: () =>
+        setPayStep(`Redirecting to ${gateway === 'phonepe' ? 'PhonePe' : 'Paytm'}…`),
       onVerified: () => {
         setPayStep('')
         setPaying(false)
@@ -558,6 +565,7 @@ export default function RestaurantDetail() {
                         : ''}
                       .
                     </p>
+                    <GatewaySelector value={gateway} onChange={setGateway} disabled={paying} />
                     <button
                       className="btn btn-primary btn-block"
                       type="button"

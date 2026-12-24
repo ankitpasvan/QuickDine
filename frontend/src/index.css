@@ -431,3 +431,33 @@ textarea { resize: vertical; min-height: 72px; }
   .footer-grid { grid-template-columns: 1fr; }
   .info-strip { grid-template-columns: 1fr; gap: 12px; }
 }
+
+/* Payment gateway selector (Razorpay / PhonePe / Paytm) — scoped
+   .gateway-* styles only; calm rows, ink border + subtle background
+   when selected, matching the black/white/gold design. */
+.gateway-selector { border: none; margin: 0 0 12px; padding: 0; min-width: 0; }
+.gateway-label {
+  font-size: 0.78rem; font-weight: 700; letter-spacing: 0.14em;
+  text-transform: uppercase; color: var(--muted); padding: 0; margin-bottom: 8px;
+}
+.gateway-options { display: grid; gap: 8px; }
+.gateway-option {
+  display: flex; align-items: center; gap: 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--white);
+  padding: 10px 12px; margin: 0; cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.gateway-option:hover { border-color: var(--ink); }
+.gateway-option-selected { border-color: var(--ink); background: var(--grey-bg); }
+.gateway-option-disabled { opacity: 0.55; cursor: not-allowed; }
+.gateway-option-disabled:hover { border-color: var(--border); }
+.gateway-option-selected.gateway-option-disabled:hover { border-color: var(--ink); }
+.gateway-radio {
+  width: auto; flex: none; margin: 0; padding: 0;
+  accent-color: var(--ink); cursor: inherit;
+}
+.gateway-radio:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.gateway-option-text { display: flex; flex-direction: column; min-width: 0; }
+.gateway-option-name { font-weight: 700; font-size: 0.95rem; color: var(--ink); line-height: 1.35; }
+.gateway-option-detail { font-weight: 400; font-size: 0.85rem; color: var(--muted); line-height: 1.35; }
+.gateway-paid-via { color: var(--muted); font-size: 0.9rem; }
