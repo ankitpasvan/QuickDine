@@ -23,6 +23,11 @@ const notificationRoutes = require('./routes/notifications');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Behind Render's proxy in production: trust one proxy hop so req.ip and
+// express-rate-limit read X-Forwarded-For correctly instead of throwing
+// ERR_ERL_UNEXPECTED_X_FORWARDED_FOR.
+app.set('trust proxy', 1);
+
 // Security headers.
 app.use(helmet());
 
