@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, Link, useLocation } from 'react-router-dom'
 import Navbar from './components/Navbar.jsx'
 import AuthModal from './components/AuthModal.jsx'
 import { useAuth } from './context/AuthContext.jsx'
+import { wakeBackend } from './services/api.js'
 import Home from './pages/Home.jsx'
 import Restaurants from './pages/Restaurants.jsx'
 import RestaurantDetail from './pages/RestaurantDetail.jsx'
@@ -35,6 +36,11 @@ function ProtectedRoute({ children, roles }) {
 }
 
 export default function App() {
+  // Start waking the sleeping free-tier backend as soon as the app loads.
+  useEffect(() => {
+    wakeBackend()
+  }, [])
+
   return (
     <div className="app">
       <Navbar />

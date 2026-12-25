@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { restaurantApi, apiErrorMessage } from '../services/api'
+import { getCachedRestaurants, cacheRestaurants } from '../utils/restaurantCache'
 
 export const TIME_SLOTS = [
   '11:00 AM', '12:00 PM', '01:00 PM', '02:00 PM', '03:00 PM',
@@ -189,8 +190,9 @@ function Newsletter() {
 
 export default function Home() {
   const navigate = useNavigate()
-  const [restaurants, setRestaurants] = useState([])
-  const [loading, setLoading] = useState(true)
+  // Instant paint from cache/fallback; fresh API data swaps in behind it.
+  const [restaurants, setRestaurants] = useState(() => getCachedRestaurants())
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [cuisine, setCuisine] = useState('')
   const [location, setLocation] = useState('')
@@ -202,10 +204,16 @@ export default function Home() {
     restaurantApi
       .list()
       .then(({ data }) => {
-        if (!cancelled) setRestaurants(toList(data, 'restaurants'))
+        if (!cancelled) {
+          const list = toList(data, 'restaurants')
+          setRestaurants(list)
+          cacheRestaurants(list)
+        }
       })
       .catch((err) => {
-        if (!cancelled) setError(apiErrorMessage(err))
+        // Keep showing the cached/fallback list; only surface an error
+        // when there is nothing on screen at all.
+        if (!cancelled && restaurants.length === 0) setError(apiErrorMessage(err))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)

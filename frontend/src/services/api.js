@@ -5,6 +5,13 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
+// Fire-and-forget health ping on app load: the free-tier backend sleeps
+// when idle, so this starts its 30-60s wake-up while the user is still
+// browsing the instantly-rendered restaurant list.
+export function wakeBackend() {
+  api.get('/health').catch(() => {})
+}
+
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('quickdine_token')
   if (token) config.headers.Authorization = `Bearer ${token}`

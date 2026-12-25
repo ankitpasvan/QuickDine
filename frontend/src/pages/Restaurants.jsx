@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { restaurantApi, apiErrorMessage } from '../services/api'
+import { getCachedRestaurants, cacheRestaurants } from '../utils/restaurantCache'
 import { RestaurantCard, toList } from './Home.jsx'
 
 // Screenshot-verified /search page (UI_SPEC_SCREENSHOTS.md section 7):
@@ -23,8 +24,9 @@ function parseCuisines(value) {
 
 export default function Restaurants() {
   const [params, setParams] = useSearchParams()
-  const [all, setAll] = useState([])
-  const [loading, setLoading] = useState(true)
+  // Instant paint from cache/fallback; fresh API data swaps in behind it.
+  const [all, setAll] = useState(() => getCachedRestaurants())
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
   // Draft text inputs — applied only when UPDATE is clicked.
@@ -43,7 +45,6 @@ export default function Restaurants() {
 
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
     setError('')
     const listParams = {}
     if (date) listParams.date = date
@@ -51,10 +52,18 @@ export default function Restaurants() {
     restaurantApi
       .list(listParams)
       .then(({ data }) => {
-        if (!cancelled) setAll(toList(data, 'restaurants'))
+        if (!cancelled) {
+          const list = toList(data, 'restaurants')
+          setAll(list)
+          // Only the unfiltered list is cached for instant paint;
+          // date/guests responses are availability-filtered.
+          if (!date && !guests) cacheRestaurants(list)
+        }
       })
       .catch((err) => {
-        if (!cancelled) setError(apiErrorMessage(err))
+        // Keep showing the cached/fallback list; only surface an error
+        // when there is nothing on screen at all.
+        if (!cancelled && all.length === 0) setError(apiErrorMessage(err))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
